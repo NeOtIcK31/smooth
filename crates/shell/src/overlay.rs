@@ -329,14 +329,15 @@ impl Overlay {
         self.island(Island::Pill).map(|r| px(r.center(36.0, 36.0), k))
     }
     /// Launch a GPU-composited spring flight of `hwnd` between `window_desktop` and its bar icon.
-    pub fn fly_window(&mut self, hwnd: isize, window_desktop: Rect, app_id: Option<&str>, minimize: bool, motion: Motion) -> Option<Instant> {
+    pub fn fly_window(&mut self, hwnd: isize, window_desktop: Rect, maximized: bool, app_id: Option<&str>, minimize: bool, motion: Motion) -> Option<Instant> {
         let spring = if minimize { motion.win_minimize() } else { motion.win_restore() }?;
         let duration = if minimize { motion.win_minimize_time() } else { motion.win_restore_time() };
+        let settle = if minimize { duration } else { motion.win_restore_settle() };
         let icon = self.app_icon_rect(app_id)?;
         let window_local = window_desktop.offset(-self.m.x as f32, -self.m.y as f32);
         win::visible(self.show, true);
         win::raise(self.show);
-        self.thumbs.fly(hwnd, window_local, icon, minimize, spring, duration, motion.win_restore_reveal())
+        self.thumbs.fly(hwnd, window_local, maximized, icon, minimize, spring, settle, duration, motion.win_restore_reveal(), 8.0 * self.scale)
     }
     /// Bring everything on this screen in line with the state.
     pub fn refresh(&mut self, st: &State, motion: Motion, shown: &Shown, dirty: u32) -> Result<()> {

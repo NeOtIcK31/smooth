@@ -182,7 +182,7 @@ impl Thumbs {
     /// Animate a live DWM thumbnail of `src` along a Smooth spring between `window` and `icon`
     /// (coordinates are physical pixels relative to our overlay window).
     #[allow(clippy::too_many_arguments)]
-    pub fn fly(&mut self, src: isize, window: Rect, icon: Rect, minimize: bool, spring: Spring, duration: Duration, reveal: Duration) -> Option<Instant> {
+    pub fn fly(&mut self, src: isize, window: Rect, maximized: bool, icon: Rect, minimize: bool, spring: Spring, settle: Duration, duration: Duration, reveal: Duration, radius: f32) -> Option<Instant> {
         if duration.is_zero() || window.w <= 1.0 || window.h <= 1.0 {
             return None;
         }
@@ -229,19 +229,20 @@ impl Thumbs {
         if size.cx <= 0 || size.cy <= 0 {
             return None;
         }
-        let (src_w, src_h) = (size.cx as f32, size.cy as f32);
-        let k_small = (icon.w / src_w).min(icon.h / src_h).max(0.01);
-        let small = icon.center(src_w * k_small, src_h * k_small);
+        let src_rc = source_crop((size.cx, size.cy), window, maximized);
+        let (vis_w, vis_h) = ((src_rc.right - src_rc.left) as f32, (src_rc.bottom - src_rc.top) as f32);
+        let k_small = (icon.w / vis_w).min(icon.h / vis_h).max(0.01);
+        let small = icon.center(vis_w * k_small, vis_h * k_small);
         let (from, to) = if minimize { (window, small) } else { (small, window) };
 
         let _ = self.tree()?;
         let t = self.tree.as_ref()?;
-        let whole = RECT { left: 0, top: 0, right: size.cx, bottom: size.cy };
+        let dest = RECT { left: 0, top: 0, right: vis_w as i32, bottom: vis_h as i32 };
         const ENABLE_3D: u32 = 0x400_0000;
         let props = DWM_THUMBNAIL_PROPERTIES {
             dwFlags: DWM_TNP_VISIBLE | DWM_TNP_RECTDESTINATION | DWM_TNP_RECTSOURCE | DWM_TNP_OPACITY | ENABLE_3D,
-            rcDestination: whole,
-            rcSource: whole,
+            rcDestination: dest,
+            rcSource: src_rc,
             opacity: 255,
             fVisible: true.into(),
             ..Default::default()
@@ -259,9 +260,9 @@ impl Thumbs {
                 let clip = t.dev.CreateRectangleClip()?;
                 clip.SetLeft2(0.0)?;
                 clip.SetTop2(0.0)?;
-                clip.SetRight2(src_w)?;
-                clip.SetBottom2(src_h)?;
-                let q = 14.0f32;
+                clip.SetRight2(vis_w)?;
+                clip.SetBottom2(vis_h)?;
+                let q = if maximized { 0.0 } else { radius };
                 clip.SetTopLeftRadiusX2(q)?;
                 clip.SetTopLeftRadiusY2(q)?;
                 clip.SetTopRightRadiusX2(q)?;
@@ -272,15 +273,16 @@ impl Thumbs {
                 clip.SetBottomRightRadiusY2(q)?;
                 page.SetClip(&clip)?;
 
+                let move_dur = settle.min(duration);
                 let scale = t.dev.CreateScaleTransform()?;
-                let sx = spring_anim(&t.dev, from.w / src_w, to.w / src_w, spring, duration)?;
-                let sy = spring_anim(&t.dev, from.h / src_h, to.h / src_h, spring, duration)?;
+                let sx = spring_anim(&t.dev, from.w / vis_w, to.w / vis_w, spring, move_dur)?;
+                let sy = spring_anim(&t.dev, from.h / vis_h, to.h / vis_h, spring, move_dur)?;
                 scale.SetScaleX(&sx)?;
                 scale.SetScaleY(&sy)?;
 
                 let translate = t.dev.CreateTranslateTransform()?;
-                let tx = spring_anim(&t.dev, from.x, to.x, spring, duration)?;
-                let ty = spring_anim(&t.dev, from.y, to.y, spring, duration)?;
+                let tx = spring_anim(&t.dev, from.x, to.x, spring, move_dur)?;
+                let ty = spring_anim(&t.dev, from.y, to.y, spring, move_dur)?;
                 translate.SetOffsetX(&tx)?;
                 translate.SetOffsetY(&ty)?;
 
@@ -482,6 +484,23 @@ fn place(t: &Tree, v: &IUnknown, at: Rect, k: f32, size: (f32, f32), radius: f32
     }
 }
 
+fn source_crop(src: (i32, i32), target: Rect, maximized: bool) -> RECT {
+    let ex_w = (src.0 as f32 - target.w).round() as i32;
+    let ex_h = (src.1 as f32 - target.h).round() as i32;
+    if (1..=32).contains(&ex_w) || (1..=32).contains(&ex_h) {
+        let dx = (ex_w.max(0) / 2).min(16);
+        let (top, bottom) = if maximized {
+            let t = (ex_h.max(0) / 2).min(16);
+            (t, ex_h.max(0).min(32) - t)
+        } else {
+            (0, ex_h.max(0).min(24))
+        };
+        RECT { left: dx, top, right: (src.0 - dx).max(dx + 1), bottom: (src.1 - bottom).max(top + 1) }
+    } else {
+        RECT { left: 0, top: 0, right: src.0, bottom: src.1 }
+    }
+}
+
 fn hermite_coeffs(y0: f32, v0: f32, y1: f32, v1: f32, h: f32) -> (f32, f32, f32, f32) {
     let c0 = y0;
     let c1 = v0;
@@ -520,10 +539,10 @@ fn opacity_anim(dev: &IDCompositionDesktopDevice, minimize: bool, duration: Dura
             let (c0, c1, c2, c3) = hermite_coeffs(1.0, 0.0, 0.0, 0.0, h);
             anim.AddCubic(fade_start as f64, c0, c1, c2, c3)?;
         } else {
-            let rise = 0.055f32.min(dur * 0.25);
+            let rise = 0.045f32.min(dur * 0.2);
             let (r0, r1, r2, r3) = hermite_coeffs(0.0, 0.0, 1.0, 0.0, rise);
             anim.AddCubic(0.0, r0, r1, r2, r3)?;
-            let fade_start = reveal.as_secs_f32().min(dur * 0.85).max(rise);
+            let fade_start = (reveal.as_secs_f32() + 0.030).min((dur - 0.025).max(rise)).max(rise);
             anim.AddCubic(rise as f64, 1.0, 0.0, 0.0, 0.0)?;
             let h = (dur - fade_start).max(0.01);
             let (f0, f1, f2, f3) = hermite_coeffs(1.0, 0.0, 0.0, 0.0, h);
@@ -573,5 +592,17 @@ mod tests {
         assert!((p(h) - y1).abs() < 1e-4);
         assert!((dp(0.0) - v0).abs() < 1e-4);
         assert!((dp(h) - v1).abs() < 1e-4);
+    }
+
+    #[test]
+    fn source_crop_strips_invisible_win11_borders() {
+        let max_rc = source_crop((1936, 1042), rect(0.0, 54.0, 1920.0, 1026.0), true);
+        assert_eq!((max_rc.left, max_rc.top, max_rc.right, max_rc.bottom), (8, 8, 1928, 1034));
+
+        let norm_rc = source_crop((1214, 807), rect(100.0, 100.0, 1200.0, 800.0), false);
+        assert_eq!((norm_rc.left, norm_rc.top, norm_rc.right, norm_rc.bottom), (7, 0, 1207, 800));
+
+        let exact_rc = source_crop((1920, 1026), rect(0.0, 54.0, 1920.0, 1026.0), true);
+        assert_eq!((exact_rc.left, exact_rc.top, exact_rc.right, exact_rc.bottom), (0, 0, 1920, 1026));
     }
 }

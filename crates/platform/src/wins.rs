@@ -204,8 +204,9 @@ pub fn exists(h: isize) -> bool {
 pub fn is_minimized(h: isize) -> bool {
     h != 0 && unsafe { IsIconic(hwnd(h)).as_bool() }
 }
-/// Visible bounds of a non-minimized window in desktop pixels (without invisible resize borders).
-pub fn window_rect(h: isize) -> Option<Rect> {
+/// Visible bounds of a non-minimized window in desktop pixels (without invisible resize borders),
+/// together with whether the window is maximized.
+pub fn window_rect(h: isize) -> Option<(Rect, bool)> {
     if h == 0 {
         return None;
     }
@@ -219,11 +220,12 @@ pub fn window_rect(h: isize) -> Option<Rect> {
             GetWindowRect(w, &mut r).ok()?;
         }
         let out = from(r);
-        (out.w > 0.0 && out.h > 0.0).then_some(out)
+        (out.w > 0.0 && out.h > 0.0).then(|| (out, IsZoomed(w).as_bool()))
     }
 }
-/// Where a minimized window will land when restored, in desktop pixels.
-pub fn restored_rect(h: isize) -> Option<Rect> {
+/// Where a minimized window will land when restored, in desktop pixels, together with whether it
+/// will restore maximized.
+pub fn restored_rect(h: isize) -> Option<(Rect, bool)> {
     if h == 0 {
         return None;
     }
@@ -234,7 +236,7 @@ pub fn restored_rect(h: isize) -> Option<Rect> {
         if p.flags.contains(WPF_RESTORETOMAXIMIZED) {
             let m = MonitorFromWindow(w, MONITOR_DEFAULTTONEAREST);
             let mut mi = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
-            return GetMonitorInfoW(m, &mut mi).as_bool().then(|| from(mi.rcWork));
+            return GetMonitorInfoW(m, &mut mi).as_bool().then(|| (from(mi.rcWork), true));
         }
         let rc = p.rcNormalPosition;
         let m = MonitorFromRect(&rc, MONITOR_DEFAULTTONEAREST);
@@ -245,7 +247,7 @@ pub fn restored_rect(h: isize) -> Option<Rect> {
             (0, 0)
         };
         let out = rect((rc.left + dx) as f32, (rc.top + dy) as f32, (rc.right - rc.left) as f32, (rc.bottom - rc.top) as f32);
-        (out.w > 0.0 && out.h > 0.0).then_some(out)
+        (out.w > 0.0 && out.h > 0.0).then_some((out, false))
     }
 }
 pub fn activate(h: isize) {

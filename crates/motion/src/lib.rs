@@ -249,17 +249,22 @@ impl Motion {
     pub fn win_minimize(&self) -> Option<Spring> {
         self.spring(18.0, 0.88)
     }
-    /// Restoring a window from its bar icon with a subtle spring.
+    /// Restoring a window from its bar icon: critically damped for a clean 1:1 landing.
     pub fn win_restore(&self) -> Option<Spring> {
-        self.spring(19.0, 0.76)
+        self.spring(23.0, 1.0)
     }
     pub fn win_minimize_time(&self) -> Duration {
         self.time(290.0)
     }
+    /// Total duration of restore flight plus stationary hand-off fade.
     pub fn win_restore_time(&self) -> Duration {
-        self.time(320.0)
+        self.time(275.0)
     }
-    /// When the real window is activated during restore, as the flight nears completion.
+    /// When the restore spring finishes settling at exact 1:1 target bounds.
+    pub fn win_restore_settle(&self) -> Duration {
+        self.time(230.0)
+    }
+    /// When the real window is activated during restore, just before the flight settles.
     pub fn win_restore_reveal(&self) -> Duration {
         self.time(215.0)
     }
@@ -345,9 +350,10 @@ mod tests {
     #[test]
     fn window_flight_tokens_respect_calm_and_reduced() {
         let springy = Motion::default();
-        assert!(springy.win_restore().unwrap().overshoot() > 0.0);
+        assert_eq!(springy.win_restore().unwrap().overshoot(), 0.0);
         assert!(springy.win_minimize().unwrap().overshoot() >= 0.0);
-        assert!(springy.win_restore_reveal() < springy.win_restore_time());
+        assert!(springy.win_restore_reveal() < springy.win_restore_settle());
+        assert!(springy.win_restore_settle() < springy.win_restore_time());
 
         let calm = Motion { style: Style::Calm, ..Default::default() };
         assert_eq!(calm.win_minimize().unwrap().overshoot(), 0.0);
@@ -356,6 +362,6 @@ mod tests {
         let reduced = Motion { reduced: true, ..Default::default() };
         assert!(reduced.win_minimize().is_none() && reduced.win_restore().is_none());
         assert!(reduced.win_minimize_time().is_zero() && reduced.win_restore_time().is_zero());
-        assert!(reduced.win_restore_reveal().is_zero());
+        assert!(reduced.win_restore_settle().is_zero() && reduced.win_restore_reveal().is_zero());
     }
 }

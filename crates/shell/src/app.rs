@@ -232,7 +232,7 @@ pub struct App {
     pins_were: Vec<String>,
     pub layout_hkl: isize,
     pub layout_retry: Option<isize>,
-    win_rects: HashMap<isize, Rect>,
+    win_rects: HashMap<isize, (Rect, bool)>,
     recent_flights: HashMap<isize, Instant>,
     pending_restores: Vec<(isize, Instant)>,
     quit: bool,
@@ -1083,12 +1083,12 @@ impl App {
                 let now = Instant::now();
                 self.recent_flights.retain(|_, t| now.saturating_duration_since(*t) < Duration::from_millis(600));
                 if !self.recent_flights.contains_key(&h) && !self.motion.reduced {
-                    if let Some(r) = self.win_rects.get(&h).copied() {
+                    if let Some((r, max)) = self.win_rects.get(&h).copied() {
                         let owner = self.st.owner.get(&h).cloned();
                         let mid = util::monitor_at(r.cx() as i32, r.cy() as i32);
                         let motion = self.motion;
                         if let Some(screen) = self.screens.iter_mut().find(|s| s.m.id == mid) {
-                            let _ = screen.fly_window(h, r, owner.as_deref(), true, motion);
+                            let _ = screen.fly_window(h, r, max, owner.as_deref(), true, motion);
                         }
                         if let Some(id) = owner {
                             self.poke(&id, Poke::Dip);
@@ -2344,11 +2344,11 @@ impl App {
     /// Minimize a window with a Smooth spring flight into its bar icon.
     pub fn minimize_window(&mut self, h: isize, app_id: Option<&str>) {
         if !self.motion.reduced {
-            if let Some(r) = wins::window_rect(h).or_else(|| self.win_rects.get(&h).copied()) {
+            if let Some((r, max)) = wins::window_rect(h).or_else(|| self.win_rects.get(&h).copied()) {
                 let mid = util::monitor_at(r.cx() as i32, r.cy() as i32);
                 let motion = self.motion;
                 if let Some(screen) = self.screens.iter_mut().find(|s| s.m.id == mid) {
-                    if screen.fly_window(h, r, app_id, true, motion).is_some() {
+                    if screen.fly_window(h, r, max, app_id, true, motion).is_some() {
                         self.recent_flights.insert(h, Instant::now());
                     }
                 }
@@ -2362,10 +2362,10 @@ impl App {
     /// Restore or activate a window with a Smooth spring flight from its bar icon when minimized.
     pub fn restore_window(&mut self, h: isize, app_id: Option<&str>) {
         if wins::is_minimized(h) && !self.motion.reduced {
-            if let Some(r) = wins::restored_rect(h).or_else(|| self.win_rects.get(&h).copied()) {
+            if let Some((r, max)) = wins::restored_rect(h).or_else(|| self.win_rects.get(&h).copied()) {
                 let mid = util::monitor_at(r.cx() as i32, r.cy() as i32);
                 let motion = self.motion;
-                let launched = self.screens.iter_mut().find(|s| s.m.id == mid).and_then(|s| s.fly_window(h, r, app_id, false, motion));
+                let launched = self.screens.iter_mut().find(|s| s.m.id == mid).and_then(|s| s.fly_window(h, r, max, app_id, false, motion));
                 if launched.is_some() {
                     let now = Instant::now();
                     let due = now + motion.win_restore_reveal();
