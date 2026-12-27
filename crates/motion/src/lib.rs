@@ -199,7 +199,15 @@ impl Motion {
     }
     /// Going back over it.
     pub fn sink(&self) -> Option<Spring> {
-        self.spring(24.0, 1.0)
+        self.spring(16.0, 1.0)
+    }
+    /// Fade duration for retracting back over the edge.
+    pub fn retract_fade(&self) -> Duration {
+        self.time(240.0)
+    }
+    /// Total duration before hiding the window after retracting begins.
+    pub fn retract_total(&self) -> Duration {
+        self.time(320.0)
     }
     /// When the wave that starts at the pointer gets `far` away from it.
     pub fn wave(&self, far: f32) -> Duration {

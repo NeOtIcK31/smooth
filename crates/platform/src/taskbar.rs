@@ -239,6 +239,25 @@ pub fn strip_uncovered(work: (i32, i32, i32, i32), m: &crate::util::Monitor, top
     }
 }
 
+/// Whether `work` (`left, top, right, bottom`) still leaves a taskbar strip reserved on `m`.
+pub fn work_area_needs_clear(work: (i32, i32, i32, i32), m: &crate::util::Monitor) -> bool {
+    work != (m.x, m.y, m.x + m.w, m.y + m.h)
+}
+
+/// Ask Windows to reclaim the full monitor work area when Explorer leaves a leftover strip
+/// (for example when the hidden Windows 11 taskbar is anchored to the top edge).
+pub fn clear_work_area(m: &crate::util::Monitor) {
+    let (id, x, y, mw, mh) = (m.id, m.x, m.y, m.w, m.h);
+    ask(move || {
+        if work_area(id).is_some_and(|w| w != (x, y, x + mw, y + mh)) {
+            let rc = RECT { left: x, top: y, right: x + mw, bottom: y + mh };
+            unsafe {
+                let _ = SystemParametersInfoW(SPI_SETWORKAREA, 0, Some(&rc as *const _ as _), SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0));
+            }
+        }
+    });
+}
+
 /// Current work area of `monitor` as `(left, top, right, bottom)`.
 pub fn work_area(monitor: isize) -> Option<(i32, i32, i32, i32)> {
     let mut info = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
@@ -329,6 +348,13 @@ mod tests {
         assert!(!strip_uncovered((-1920, 180, 0, 1320), &m, true, 60));
         assert!(!strip_uncovered((-1920, 220, 0, 1320), &m, true, 60));
         assert!(!strip_uncovered((-1920, 120, 0, 1320), &m, false, 0));
+    }
+    #[test]
+    fn work_area_needs_clear_detects_leftover_taskbar_strip() {
+        let m = crate::util::Monitor { id: 1, name: String::new(), x: 0, y: 0, w: 1920, h: 1080, scale: 1.0, primary: true };
+        assert!(work_area_needs_clear((0, 48, 1920, 1080), &m));
+        assert!(work_area_needs_clear((0, 0, 1920, 1032), &m));
+        assert!(!work_area_needs_clear((0, 0, 1920, 1080), &m));
     }
     #[test]
     #[ignore = "opens a window of Windows for a moment"]

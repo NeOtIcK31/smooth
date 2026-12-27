@@ -84,6 +84,9 @@ impl App {
                         }
                     } else if let Some(n) = self.index(h) {
                         self.point(n, None);
+                        if self.revealed == Some(self.screens[n].m.id) && !self.near(&self.screens[n]) {
+                            self.after(Tick::Look, 120);
+                        }
                     }
                 }
             }
@@ -114,7 +117,7 @@ impl App {
         }
         let x = self.screens[n].point(self.last.0 - self.screens[n].m.x, 0).0;
         self.screens[n].touched(&self.st, self.motion, x);
-        self.after(Tick::Reveal, 30);
+        self.after(Tick::Reveal, 20);
     }
     fn moved(&mut self, h: isize, sx: i32, sy: i32) {
         if self.is_settings(h) {

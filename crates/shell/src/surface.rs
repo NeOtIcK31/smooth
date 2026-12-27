@@ -560,15 +560,29 @@ impl Page {
         }
     }
     /// The pictures come out one after another, starting at the pointer. `x` is where that is on the page.
-    pub fn emerge(&self, cx: &Cx, x: f32, after: Duration) -> Result<()> {
+    pub fn emerge(&self, cx: &Cx, x: f32, after: Duration, fresh: bool) -> Result<()> {
         let down = if cx.st.cfg.bar.edge == Edge::Bottom { 30.0 } else { -30.0 } * cx.scale;
         for l in self.sprites.values().filter(|l| l.sprite.magnify) {
             let Some((_, p)) = &l.pic else { continue };
             let far = (l.sprite.r.cx() - x).abs();
-            let after = after + cx.motion.wave(far * 2.2);
+            let delay = if fresh { after + cx.motion.wave(far * 2.2) } else { Duration::ZERO };
             let on = cx.motion.emerge((1.0 - far / 400.0).max(0.0));
-            go(&p.visual, h!("Offset.Y"), on.map(|_| down), 0.0, on, after)?;
-            scale(&p.visual, on.map(|_| 0.3), 1.0, on, after)?;
+            go(&p.visual, h!("Offset.Y"), if fresh { on.map(|_| down) } else { None }, 0.0, on, delay)?;
+            scale(&p.visual, if fresh { on.map(|_| 0.3) } else { None }, 1.0, on, delay)?;
+        }
+        Ok(())
+    }
+    /// The pictures tuck back over the edge in reverse order of `emerge`.
+    pub fn retract(&self, cx: &Cx, x: f32, after: Duration) -> Result<()> {
+        let down = if cx.st.cfg.bar.edge == Edge::Bottom { 30.0 } else { -30.0 } * cx.scale;
+        let max_far = self.sprites.values().filter(|l| l.sprite.magnify).map(|l| (l.sprite.r.cx() - x).abs()).fold(0.0f32, f32::max);
+        let on = cx.motion.sink();
+        for l in self.sprites.values().filter(|l| l.sprite.magnify) {
+            let Some((_, p)) = &l.pic else { continue };
+            let far = (l.sprite.r.cx() - x).abs();
+            let delay = after + cx.motion.wave((max_far - far) * 0.65);
+            go(&p.visual, h!("Offset.Y"), None, down, on, delay)?;
+            scale(&p.visual, None, 0.35, on, delay)?;
         }
         Ok(())
     }

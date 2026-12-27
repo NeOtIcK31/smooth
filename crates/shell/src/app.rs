@@ -654,7 +654,14 @@ impl App {
                 self.look_around();
                 self.after(Tick::Look, 2000);
             }
-            Tick::Cover => taskbar::cover_again(),
+            Tick::Cover => {
+                taskbar::cover_again();
+                if !self.run.trial && self.st.cfg.general.replace_taskbar && !(self.st.cfg.bar.reserve_space && self.st.cfg.bar.hide == Hide::Never) {
+                    for s in &self.screens {
+                        taskbar::clear_work_area(&s.m);
+                    }
+                }
+            }
             Tick::Tip => self.show_tip(),
             Tick::Unhover => {
                 if self.soft {
@@ -662,7 +669,7 @@ impl App {
                 }
             }
             Tick::Reveal => {
-                if let Some(s) = self.screens.iter().find(|s| s.side != Side::Here && !self.covered.contains(&s.m.id) && self.at_edge(s)) {
+                if let Some(s) = self.screens.iter().find(|s| s.side != Side::Here && !self.covered.contains(&s.m.id) && self.near_edge(s)) {
                     self.revealed = Some(s.m.id);
                     self.look_around();
                 }
@@ -1409,6 +1416,9 @@ impl App {
         let on = c.bar.reserve_space && c.bar.hide == Hide::Never && c.general.replace_taskbar && !self.run.trial;
         for s in &mut self.screens {
             s.reserve(&self.st, on);
+            if !on && c.general.replace_taskbar && !self.run.trial {
+                taskbar::clear_work_area(&s.m);
+            }
         }
     }
 
@@ -1555,6 +1565,7 @@ impl App {
     }
     /// Show as much of the bar on each screen as is wanted there.
     pub fn aside(&mut self) {
+        let mut changed = false;
         for n in 0..self.screens.len() {
             let id = self.screens[n].m.id;
             let full = self.covered.contains(&id) || self.game && self.covered.is_empty();
@@ -1582,13 +1593,20 @@ impl App {
                 news: pointed || shot || self.news(full),
             });
             if s.side != side {
+                let was = s.side;
                 let from = self.along(&self.screens[n]);
                 self.screens[n].step_aside(&self.st, self.motion, side, from);
-                self.dirty |= topic::CLOCK;
+                changed = true;
+                if was == Side::Pill || side == Side::Pill {
+                    self.dirty |= topic::VIEW;
+                }
             }
             if pointed {
                 self.after(Tick::Look, 400);
             }
+        }
+        if changed {
+            self.demand();
         }
     }
     /// Has the pill something to say that is worth coming out for? Over a video only the volume is.
@@ -1621,7 +1639,10 @@ impl App {
     pub fn at_edge(&self, s: &Overlay) -> bool {
         self.depth(s).is_some_and(|d| (d as f32) <= (6.0 * s.scale).max(4.0))
     }
-    fn near(&self, s: &Overlay) -> bool {
+    pub fn near_edge(&self, s: &Overlay) -> bool {
+        self.depth(s).is_some_and(|d| (d as f32) <= (20.0 * s.scale).max(12.0))
+    }
+    pub fn near(&self, s: &Overlay) -> bool {
         self.depth(s).is_some_and(|d| (d as f32) < 80.0 * s.scale)
     }
 

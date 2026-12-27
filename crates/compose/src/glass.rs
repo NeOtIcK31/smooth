@@ -496,3 +496,26 @@ pub fn scale(v: &impl Interface, from: Option<f32>, to: f32, on: Option<Spring>,
 pub fn ease(c: &Compositor) -> Result<CubicBezierEasingFunction> {
     c.CreateCubicBezierEasingFunction(Vector2 { X: 0.16, Y: 1.0 }, Vector2 { X: 0.3, Y: 1.0 })
 }
+
+/// Slow fade at first, dissolving smoothly at the end.
+pub fn ease_in(c: &Compositor) -> Result<CubicBezierEasingFunction> {
+    c.CreateCubicBezierEasingFunction(Vector2 { X: 0.4, Y: 0.0 }, Vector2 { X: 1.0, Y: 1.0 })
+}
+
+/// Fade out using `ease_in` so visuals stay visible while sliding back over the edge.
+pub fn fade_out(v: &impl Interface, time: Duration, delay: Duration) -> Result<()> {
+    let v: Visual = v.cast()?;
+    if time.is_zero() {
+        v.SetOpacity(0.0)?;
+        return put(&v, h!("Opacity"), 0.0);
+    }
+    let c = v.Compositor()?;
+    let a = c.CreateScalarKeyFrameAnimation()?;
+    a.InsertKeyFrameWithEasingFunction(1.0, 0.0, &ease_in(&c)?)?;
+    a.SetDuration(span(time))?;
+    if !delay.is_zero() {
+        a.SetDelayTime(span(delay))?;
+        a.SetDelayBehavior(AnimationDelayBehavior::SetInitialValueBeforeDelay)?;
+    }
+    v.StartAnimation(h!("Opacity"), &a)
+}

@@ -1,6 +1,6 @@
 //! What makes the bar feel alive: coming out from under the pointer, icons that give way and hop,
 //! light spreading from a click. All of it runs in the compositor. Sizes are physical pixels.
-use crate::glass::{fade, go, scale, single, span, ui_color, Glass};
+use crate::glass::{fade, fade_out, go, scale, single, span, ui_color, Glass};
 use crate::{Bitmap, Gfx, Painter};
 use smooth_motion::Spring;
 use smooth_shapes::color::Color;
@@ -41,14 +41,16 @@ impl Carrier {
         fade(&self.visual, None, 0.0, Duration::ZERO, Duration::ZERO)
     }
     /// Come from there to where it belongs. If it has not quite left yet, it just turns around.
-    pub fn enter(&self, from: Away, on: Option<Spring>, after: Duration, time: Duration) -> Result<()> {
+    /// Returns `true` if it started from stowed (hidden), `false` if it reversed mid-air.
+    pub fn enter(&self, from: Away, on: Option<Spring>, after: Duration, time: Duration) -> Result<bool> {
         let hidden = self.gone.take().is_some_and(|t| Instant::now() >= t);
         let start = |v| hidden.then_some(v);
         let after = if hidden { after } else { Duration::ZERO };
         go(&self.visual, h!("Offset.X"), start(from.x), 0.0, on, after)?;
         go(&self.visual, h!("Offset.Y"), start(from.y), 0.0, on, after)?;
         scale(&self.visual, start(from.scale), 1.0, on, after)?;
-        fade(&self.visual, start(0.0), 1.0, time, after)
+        fade(&self.visual, start(0.0), 1.0, time, after)?;
+        Ok(hidden)
     }
     /// Go there and disappear.
     pub fn leave(&self, to: Away, on: Option<Spring>, after: Duration, time: Duration) -> Result<()> {
@@ -56,7 +58,7 @@ impl Carrier {
         go(&self.visual, h!("Offset.X"), None, to.x, on, after)?;
         go(&self.visual, h!("Offset.Y"), None, to.y, on, after)?;
         scale(&self.visual, None, to.scale, on, after)?;
-        fade(&self.visual, None, 0.0, time, after)
+        fade_out(&self.visual, time, after)
     }
 }
 

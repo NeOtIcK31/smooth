@@ -734,20 +734,25 @@ impl Overlay {
             let pull = if self.alone { 0.0 } else { ((x - s.rect.cx()) * 0.24).clamp(-150.0, 150.0) * self.scale };
             let _ = if on {
                 let after = motion.wave(f - first);
-                if i == Island::Apps {
-                    let _ = s.page.emerge(&cx, x - s.rect.x, after);
-                }
                 // What grows from less swings further, so the place of the pointer stands out.
                 let near = (1.0 - f / 600.0).max(0.0);
-                c.enter(Away { x: pull, y: dy, scale: 0.66 - 0.36 * near }, motion.emerge(near), after, motion.content_out())
+                let fresh = c.enter(Away { x: pull, y: dy, scale: 0.66 - 0.36 * near }, motion.emerge(near), after, motion.content_out()).unwrap_or(false);
+                if i == Island::Apps {
+                    let _ = s.page.emerge(&cx, x - s.rect.x, after, fresh);
+                }
+                Ok(())
             } else {
                 // The furthest go first, the last one is where the pointer was.
-                let after = motion.wave((last - f) * 0.4);
+                let near = (1.0 - f / 600.0).max(0.0);
+                let after = motion.wave((last - f) * 0.65);
                 longest = longest.max(after);
-                c.leave(Away { x: pull * 0.6, y: dy, scale: 0.72 }, motion.sink(), after, motion.popover())
+                if i == Island::Apps {
+                    let _ = s.page.retract(&cx, x - s.rect.x, after);
+                }
+                c.leave(Away { x: pull, y: dy, scale: 0.66 - 0.36 * near }, motion.sink(), after, motion.retract_fade())
             };
         }
-        longest + motion.popover()
+        longest + motion.retract_total()
     }
 
     /// Step aside, or come back. `from`: where along the bar the pointer is, if it is on this screen.
@@ -768,8 +773,11 @@ impl Overlay {
             if !self.kept_off {
                 win::raise(self.input);
             }
-        } else if was == Side::Gone {
-            self.wake();
+        } else {
+            let pending = self.hide_at.take().is_some();
+            if was == Side::Gone || pending {
+                self.wake();
+            }
         }
         self.mask(st);
     }
