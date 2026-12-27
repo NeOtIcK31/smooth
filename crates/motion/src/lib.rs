@@ -256,9 +256,9 @@ impl Motion {
     pub fn win_minimize_time(&self) -> Duration {
         self.time(290.0)
     }
-    /// Safety timeout for restore flight (normally ended atomically on `EVENT_SYSTEM_MINIMIZEEND`).
+    /// Total duration of snapshot restore flight plus brief cover & dissolve.
     pub fn win_restore_time(&self) -> Duration {
-        self.time(450.0)
+        self.time(320.0)
     }
     /// When the restore spring finishes settling at exact 1:1 target bounds.
     pub fn win_restore_settle(&self) -> Duration {
@@ -266,7 +266,7 @@ impl Motion {
     }
     /// When the real window is activated during restore, right as the flight finishes settling.
     pub fn win_restore_reveal(&self) -> Duration {
-        self.time(200.0)
+        self.time(195.0)
     }
 }
 

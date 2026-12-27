@@ -235,6 +235,7 @@ pub struct App {
     pub layout_hkl: isize,
     pub layout_retry: Option<isize>,
     win_rects: HashMap<isize, (Rect, bool)>,
+    win_snaps: HashMap<isize, (Rc<Bitmap>, Instant)>,
     recent_flights: HashMap<isize, Instant>,
     pending_restores: Vec<(isize, Instant)>,
     quit: bool,
@@ -339,6 +340,7 @@ impl App {
             layout_hkl,
             layout_retry: None,
             win_rects: HashMap::new(),
+            win_snaps: HashMap::new(),
             recent_flights: HashMap::new(),
             pending_restores: vec![],
             quit: false,
@@ -1103,6 +1105,7 @@ impl App {
                 self.after(Tick::Windows, 40);
             }
             Msg::Windows(wins::Change::Restored(h)) => {
+                self.win_snaps.remove(&h);
                 for s in &mut self.screens {
                     s.finish_flight(h);
                 }
@@ -1559,6 +1562,7 @@ impl App {
         }
         st.attention.retain(|h| owner.contains_key(h));
         self.win_rects.retain(|h, _| list.iter().any(|w| w.hwnd == *h));
+        self.win_snaps.retain(|h, _| list.iter().any(|w| w.hwnd == *h));
         for w in &list {
             if !w.minimized {
                 if let Some(r) = wins::window_rect(w.hwnd) {
@@ -2360,6 +2364,16 @@ impl App {
     /// Minimize a window with a Smooth spring flight into its bar icon.
     pub fn minimize_window(&mut self, h: isize, app_id: Option<&str>) {
         if !self.motion.reduced {
+            if let Some(px) = wins::capture_window(h) {
+                while self.win_snaps.len() >= 6 {
+                    if let Some(oldest) = self.win_snaps.iter().min_by_key(|(_, (_, t))| *t).map(|(k, _)| *k) {
+                        self.win_snaps.remove(&oldest);
+                    } else {
+                        break;
+                    }
+                }
+                self.win_snaps.insert(h, (Bitmap::new(px.w, px.h, px.bgra), Instant::now()));
+            }
             if let Some((r, max)) = wins::window_rect(h).or_else(|| self.win_rects.get(&h).copied()) {
                 let mid = util::monitor_at(r.cx() as i32, r.cy() as i32);
                 let motion = self.motion;
@@ -2375,32 +2389,34 @@ impl App {
         }
         wins::minimize(h);
     }
-    /// Restore or activate a window with a Smooth spring flight from its bar icon when minimized.
+    /// Restore or activate a window with a flicker-free static snapshot flight when available.
     pub fn restore_window(&mut self, h: isize, app_id: Option<&str>) {
         if wins::is_minimized(h) && !self.motion.reduced {
-            let placement = wins::restored_rect(h);
-            let cached = self.win_rects.get(&h).copied();
-            let target = match (placement, cached) {
-                (Some((pr, true)), _) => Some((pr, true)),
-                (Some((_, false)), Some((cr, false))) => Some((cr, false)),
-                (Some(p), _) => Some(p),
-                (None, c) => c,
-            };
-            if let Some((r, max)) = target {
-                let mid = util::monitor_at(r.cx() as i32, r.cy() as i32);
-                let motion = self.motion;
-                let launched = self.screens.iter_mut().find(|s| s.m.id == mid).and_then(|s| s.fly_window(h, r, max, app_id, false, motion));
-                if launched.is_some() {
-                    let now = Instant::now();
-                    let due = now + motion.win_restore_reveal();
-                    self.recent_flights.insert(h, now);
-                    self.pending_restores.retain(|p| p.0 != h);
-                    self.pending_restores.push((h, due));
-                    self.at(Tick::Restore, due);
-                    if let Some(id) = app_id {
-                        self.poke(id, Poke::Hop(crate::surface::STEP));
+            if let Some((bmp, _)) = self.win_snaps.remove(&h) {
+                let placement = wins::restored_rect(h);
+                let cached = self.win_rects.get(&h).copied();
+                let target = match (placement, cached) {
+                    (Some((pr, true)), _) => Some((pr, true)),
+                    (Some((_, false)), Some((cr, false))) => Some((cr, false)),
+                    (Some(p), _) => Some(p),
+                    (None, c) => c,
+                };
+                if let Some((r, max)) = target {
+                    let mid = util::monitor_at(r.cx() as i32, r.cy() as i32);
+                    let motion = self.motion;
+                    let launched = self.screens.iter_mut().find(|s| s.m.id == mid).and_then(|s| s.fly_restore_snap(h, &bmp, r, max, app_id, motion));
+                    if launched.is_some() {
+                        let now = Instant::now();
+                        let due = now + motion.win_restore_reveal();
+                        self.recent_flights.insert(h, now);
+                        self.pending_restores.retain(|p| p.0 != h);
+                        self.pending_restores.push((h, due));
+                        self.at(Tick::Restore, due);
+                        if let Some(id) = app_id {
+                            self.poke(id, Poke::Hop(crate::surface::STEP));
+                        }
+                        return;
                     }
-                    return;
                 }
             }
         }

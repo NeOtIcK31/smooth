@@ -277,6 +277,88 @@ pub fn sample_edge_color(x: i32, y: i32, w: i32) -> Option<(u8, u8, u8)> {
         result
     }
 }
+/// Capture a static BGRA snapshot of a visible non-minimized window via `PrintWindow`
+/// (`PW_RENDERFULLCONTENT`), cropped to `DWMWA_EXTENDED_FRAME_BOUNDS` with opaque alpha.
+pub fn capture_window(h: isize) -> Option<Pixels> {
+    if h == 0 {
+        return None;
+    }
+    unsafe {
+        let w = hwnd(h);
+        if !IsWindowVisible(w).as_bool() || IsIconic(w).as_bool() {
+            return None;
+        }
+        let mut full = RECT::default();
+        GetWindowRect(w, &mut full).ok()?;
+        let (fw, fh) = (full.right - full.left, full.bottom - full.top);
+        if fw <= 1 || fh <= 1 {
+            return None;
+        }
+        let mut vis = full;
+        let _ = DwmGetWindowAttribute(w, DWMWA_EXTENDED_FRAME_BOUNDS, &mut vis as *mut _ as _, size_of::<RECT>() as u32);
+        let ox = (vis.left - full.left).clamp(0, fw - 1);
+        let oy = (vis.top - full.top).clamp(0, fh - 1);
+        let vw = (vis.right - vis.left).clamp(1, fw - ox);
+        let vh = (vis.bottom - vis.top).clamp(1, fh - oy);
+
+        let screen = GetDC(None);
+        if screen.is_invalid() {
+            return None;
+        }
+        let mem = CreateCompatibleDC(Some(screen));
+        if mem.is_invalid() {
+            let _ = ReleaseDC(None, screen);
+            return None;
+        }
+        let bmi = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
+                biSize: size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: fw,
+                biHeight: -fh, // top-down
+                biPlanes: 1,
+                biBitCount: 32,
+                biCompression: BI_RGB.0,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let mut bits = std::ptr::null_mut();
+        let Ok(bmp) = CreateDIBSection(Some(mem), &bmi, DIB_RGB_COLORS, &mut bits, None, 0) else {
+            let _ = DeleteDC(mem);
+            let _ = ReleaseDC(None, screen);
+            return None;
+        };
+        let old = SelectObject(mem, bmp.into());
+        extern "system" {
+            fn PrintWindow(hwnd: HWND, hdcblt: HDC, nflags: u32) -> BOOL;
+        }
+        let ok = PrintWindow(w, mem, 2).as_bool();
+        let result = if ok && !bits.is_null() {
+            let src = std::slice::from_raw_parts(bits as *const u8, (fw as usize) * (fh as usize) * 4);
+            let mut bgra = Vec::with_capacity((vw as usize) * (vh as usize) * 4);
+            let mut any_nonzero = false;
+            for y in 0..vh as usize {
+                let row_start = ((oy as usize + y) * fw as usize + ox as usize) * 4;
+                let row = &src[row_start..row_start + vw as usize * 4];
+                for chunk in row.chunks_exact(4) {
+                    let (b, g, r) = (chunk[0], chunk[1], chunk[2]);
+                    if b != 0 || g != 0 || r != 0 {
+                        any_nonzero = true;
+                    }
+                    bgra.extend_from_slice(&[b, g, r, 255]);
+                }
+            }
+            any_nonzero.then_some(Pixels { w: vw as u32, h: vh as u32, bgra })
+        } else {
+            None
+        };
+        let _ = SelectObject(mem, old);
+        let _ = DeleteObject(bmp.into());
+        let _ = DeleteDC(mem);
+        let _ = ReleaseDC(None, screen);
+        result
+    }
+}
 /// Visible bounds of a non-minimized window in desktop pixels (without invisible resize borders),
 /// together with whether the window is maximized.
 pub fn window_rect(h: isize) -> Option<(Rect, bool)> {

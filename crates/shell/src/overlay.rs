@@ -166,6 +166,8 @@ pub struct Overlay {
     leaving: Vec<(Surface, Option<Carrier>)>,
     /// Drag previews fading out after a drop, and when to remove them.
     fading_drags: Vec<(ContainerVisual, Instant)>,
+    /// Static snapshot flights used when restoring windows (immune to DWM live-buffer flicker).
+    restore_snaps: Vec<(isize, Visual, Instant)>,
     /// Only one screenshot can own the pill. Fading clipboard drags are independent.
     shot_flight: Option<ContainerVisual>,
     /// What is being dragged out of the stash.
@@ -252,6 +254,7 @@ impl Overlay {
             target: None,
             leaving: vec![],
             fading_drags: vec![],
+            restore_snaps: vec![],
             shot_flight: None,
             held: None,
             region: vec![],
@@ -363,6 +366,51 @@ impl Overlay {
         win::raise(self.show);
         self.thumbs.fly(hwnd, window_local, maximized, icon, minimize, spring, settle, duration, motion.win_restore_reveal(), 8.0 * self.scale)
     }
+    /// Animate a static window snapshot from its bar icon to `window_desktop` using WinRT
+    /// `Compositor` (completely immune to DWM `SW_RESTORE` live-buffer flicker).
+    pub fn fly_restore_snap(&mut self, hwnd: isize, bmp: &Rc<Bitmap>, window_desktop: Rect, maximized: bool, app_id: Option<&str>, motion: Motion) -> Option<Instant> {
+        let spring = motion.win_restore()?;
+        let total = motion.win_restore_time();
+        let icon = self.app_icon_rect(app_id)?;
+        let window_local = window_desktop.offset(-self.m.x as f32, -self.m.y as f32);
+        if window_local.w <= 1.0 || window_local.h <= 1.0 || total.is_zero() {
+            return None;
+        }
+        // Replace any existing snapshot flight for this window.
+        let panels = self.panels.Children().ok()?;
+        self.restore_snaps.retain(|(h, v, _)| {
+            if *h == hwnd {
+                let _ = panels.Remove(v);
+                false
+            } else {
+                true
+            }
+        });
+        let layer = self.gfx.layer().ok()?;
+        let radius = if maximized { 0.0 } else { 8.0 * self.scale };
+        layer.paint(window_local.w, window_local.h, 1.0, |p| p.image(bmp, p.area(), radius, 1.0)).ok()?;
+        layer.stretch().ok()?;
+        let k_small = (icon.w / window_local.w).min(icon.h / window_local.h).max(0.02);
+        let small = icon.center(window_local.w * k_small, window_local.h * k_small);
+        let v: Visual = layer.visual.cast().ok()?;
+        let _ = smooth_compose::glass::go(&v, h!("Offset.X"), Some(small.x), window_local.x, Some(spring), Duration::ZERO);
+        let _ = smooth_compose::glass::go(&v, h!("Offset.Y"), Some(small.y), window_local.y, Some(spring), Duration::ZERO);
+        let _ = smooth_compose::glass::go(&v, h!("Scale.X"), Some(k_small), 1.0, Some(spring), Duration::ZERO);
+        let _ = smooth_compose::glass::go(&v, h!("Scale.Y"), Some(k_small), 1.0, Some(spring), Duration::ZERO);
+        if let Ok(a) = self.gfx.compositor.CreateScalarKeyFrameAnimation() {
+            for (t, o) in [(0.0, 0.0), (0.12, 1.0), (0.86, 1.0), (1.0, 0.0)] {
+                let _ = a.InsertKeyFrame(t, o);
+            }
+            let _ = a.SetDuration(smooth_compose::glass::span(total));
+            let _ = v.StartAnimation(h!("Opacity"), &a);
+        }
+        panels.InsertAtTop(&v).ok()?;
+        win::visible(self.show, true);
+        win::raise(self.show);
+        let until = Instant::now() + total + Duration::from_millis(24);
+        self.restore_snaps.push((hwnd, v, until));
+        Some(until)
+    }
     /// Immediately remove any active restore/minimize flight for `hwnd` (atomic hand-off).
     pub fn finish_flight(&mut self, hwnd: isize) {
         self.thumbs.remove_flight(hwnd);
@@ -379,7 +427,11 @@ impl Overlay {
         let had = self.strip_color.is_some();
         self.strip_color = color;
         let Some((r, g, b)) = color else {
-            let _ = smooth_compose::glass::fade(&self.strip_bg, None, 0.0, motion.popover(), Duration::ZERO);
+            let time = motion.popover();
+            let _ = smooth_compose::glass::fade(&self.strip_bg, None, 0.0, time, Duration::ZERO);
+            for (_, s) in &self.bar {
+                let _ = s.glass.veil(None, time);
+            }
             return;
         };
         let (rf, gf, bf) = (r as f32 / 255.0, g as f32 / 255.0, b as f32 / 255.0);
@@ -388,8 +440,8 @@ impl Overlay {
         let base = smooth_compose::glass::ui_color(smooth_core::color::Color { r: rf, g: gf, b: bf, a: 1.0 });
         let outer = smooth_compose::glass::ui_color(smooth_core::color::Color { r: rf * shade, g: gf * shade, b: bf * shade, a: 1.0 });
         let (c0, c1) = if st.cfg.bar.edge == Edge::Top { (outer, base) } else { (base, outer) };
+        let time = motion.content_in();
         if had && !motion.reduced {
-            let time = motion.content_in();
             let c = &self.gfx.compositor;
             for (stop, to) in [(&self.strip_stops[0], c0), (&self.strip_stops[1], c1)] {
                 if let Ok(a) = c.CreateColorKeyFrameAnimation() {
@@ -405,7 +457,11 @@ impl Overlay {
             let _ = self.strip_stops[1].SetColor(c1);
         }
         if !had {
-            let _ = smooth_compose::glass::fade(&self.strip_bg, None, 1.0, motion.content_in(), Duration::ZERO);
+            let _ = smooth_compose::glass::fade(&self.strip_bg, None, 1.0, time, Duration::ZERO);
+        }
+        let veil = veil_color((r, g, b));
+        for (_, s) in &self.bar {
+            let _ = s.glass.veil(Some(veil), time);
         }
     }
     /// Bring everything on this screen in line with the state.
@@ -473,6 +529,9 @@ impl Overlay {
                 }
                 None => {
                     let s = Surface::new(&cx, &self.style, size, &what, *r, edge)?;
+                    if let Some(rgb) = self.strip_color {
+                        let _ = s.glass.veil(Some(veil_color(rgb)), Duration::ZERO);
+                    }
                     let c = Carrier::new(&self.gfx, &s.glass)?;
                     self.bars.Children()?.InsertAtTop(&c.visual)?;
                     if first || !self.side.shows(*i) {
@@ -1015,7 +1074,14 @@ impl Overlay {
             now < *t
         });
         soon(self.fading_drags.iter().map(|f| f.1).min());
-        if self.hide_at.is_some_and(|t| now >= t) && !self.thumbs.has_flights() {
+        self.restore_snaps.retain(|(_, v, t)| {
+            if now >= *t {
+                let _ = panels.Children().and_then(|c| c.Remove(v));
+            }
+            now < *t
+        });
+        soon(self.restore_snaps.iter().map(|f| f.2).min());
+        if self.hide_at.is_some_and(|t| now >= t) && !self.thumbs.has_flights() && self.restore_snaps.is_empty() {
             self.hide_at = None;
             win::visible(self.show, false);
         }
@@ -1040,6 +1106,16 @@ impl Drop for Overlay {
         crate::drop::refuse(self.input);
         win::destroy(self.input);
         win::destroy(self.show);
+    }
+}
+
+fn veil_color((r, g, b): (u8, u8, u8)) -> smooth_core::color::Color {
+    let (rf, gf, bf) = (r as f32 / 255.0, g as f32 / 255.0, b as f32 / 255.0);
+    let luma = 0.2126 * rf + 0.7152 * gf + 0.0722 * bf;
+    if luma < 0.5 {
+        smooth_core::color::Color { r: (rf + 0.045).min(1.0), g: (gf + 0.045).min(1.0), b: (bf + 0.05).min(1.0), a: 1.0 }
+    } else {
+        smooth_core::color::Color { r: rf * 0.94, g: gf * 0.94, b: bf * 0.95, a: 1.0 }
     }
 }
 

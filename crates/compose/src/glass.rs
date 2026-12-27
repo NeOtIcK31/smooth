@@ -91,6 +91,8 @@ pub struct Glass {
     pub root: ContainerVisual,
     props: CompositionPropertySet,
     backdrop: SpriteVisual,
+    veil: SpriteVisual,
+    veil_on: Cell<bool>,
     tint: SpriteVisual,
     shadow: SpriteVisual,
     rim: ShapeVisual,
@@ -138,8 +140,9 @@ impl Glass {
         let body = c.CreateContainerVisual()?;
         body.SetSize(Vector2 { X: overlay.0, Y: overlay.1 })?;
         body.SetClip(&c.CreateGeometricClipWithGeometry(&geo)?)?;
-        let (backdrop, tint) = (c.CreateSpriteVisual()?, c.CreateSpriteVisual()?);
-        for v in [&backdrop, &tint] {
+        let (backdrop, veil, tint) = (c.CreateSpriteVisual()?, c.CreateSpriteVisual()?, c.CreateSpriteVisual()?);
+        veil.SetOpacity(0.0)?;
+        for v in [&backdrop, &veil, &tint] {
             v.StartAnimation(h!("Offset"), &pos3)?;
             v.StartAnimation(h!("Size"), &size)?;
             body.Children()?.InsertAtTop(v)?;
@@ -169,6 +172,8 @@ impl Glass {
             root,
             props,
             backdrop,
+            veil,
+            veil_on: Cell::new(false),
             tint,
             shadow,
             rim,
@@ -199,6 +204,33 @@ impl Glass {
         let x = self.gfx.compositor.CreateExpressionAnimationWithExpression(e)?;
         x.SetReferenceParameter(h!("g"), &self.props)?;
         Ok(x)
+    }
+
+    /// Cover the live wallpaper backdrop inside the glass with a solid colour so islands blend
+    /// smoothly with the strip behind them when a maximised window is open.
+    pub fn veil(&self, color: Option<Color>, time: Duration) -> Result<()> {
+        let Some(col) = color else {
+            if self.veil_on.replace(false) {
+                fade(&self.veil, None, 0.0, time, Duration::ZERO)?;
+            }
+            return Ok(());
+        };
+        let was = self.veil_on.replace(true);
+        let target = ui_color(col);
+        let c = &self.gfx.compositor;
+        if was && !time.is_zero() {
+            if let Ok(brush) = self.veil.Brush()?.cast::<CompositionColorBrush>() {
+                let a = c.CreateColorKeyFrameAnimation()?;
+                a.InsertKeyFrame(1.0, target)?;
+                a.SetDuration(span(time))?;
+                return brush.StartAnimation(h!("Color"), &a);
+            }
+        }
+        self.veil.SetBrush(&c.CreateColorBrushWithColor(target)?)?;
+        if !was {
+            fade(&self.veil, None, 1.0, time, Duration::ZERO)?;
+        }
+        Ok(())
     }
 
     pub fn style(&self, s: &GlassStyle, p: &Palette) -> Result<()> {
