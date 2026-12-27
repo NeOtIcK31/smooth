@@ -249,24 +249,24 @@ impl Motion {
     pub fn win_minimize(&self) -> Option<Spring> {
         self.spring(18.0, 0.88)
     }
-    /// Restoring a window from its bar icon: critically damped for a clean 1:1 landing.
+    /// Restoring a window from its bar icon: snappy, critically damped 1:1 landing.
     pub fn win_restore(&self) -> Option<Spring> {
-        self.spring(23.0, 1.0)
+        self.spring(26.0, 1.0)
     }
     pub fn win_minimize_time(&self) -> Duration {
         self.time(290.0)
     }
-    /// Total duration of restore flight plus stationary hand-off fade.
+    /// Safety timeout for restore flight (normally ended atomically on `EVENT_SYSTEM_MINIMIZEEND`).
     pub fn win_restore_time(&self) -> Duration {
-        self.time(275.0)
+        self.time(450.0)
     }
     /// When the restore spring finishes settling at exact 1:1 target bounds.
     pub fn win_restore_settle(&self) -> Duration {
-        self.time(230.0)
+        self.time(200.0)
     }
-    /// When the real window is activated during restore, just before the flight settles.
+    /// When the real window is activated during restore, right as the flight finishes settling.
     pub fn win_restore_reveal(&self) -> Duration {
-        self.time(215.0)
+        self.time(200.0)
     }
 }
 
@@ -352,7 +352,7 @@ mod tests {
         let springy = Motion::default();
         assert_eq!(springy.win_restore().unwrap().overshoot(), 0.0);
         assert!(springy.win_minimize().unwrap().overshoot() >= 0.0);
-        assert!(springy.win_restore_reveal() < springy.win_restore_settle());
+        assert!(springy.win_restore_reveal() <= springy.win_restore_settle());
         assert!(springy.win_restore_settle() < springy.win_restore_time());
 
         let calm = Motion { style: Style::Calm, ..Default::default() };

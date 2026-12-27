@@ -571,3 +571,5 @@ Move right = Posunout vpravo
 Pill stays centered. Assign other islands to the left or right zone, or drag them on the bar. = Pilulka zůstává uprostřed. Ostatní ostrůvky přiřaďte do levé nebo pravé zóny, nebo je přetáhněte na liště.
 System monitors only run while their widgets are enabled. = Sledování systému běží jen tehdy, když jsou jeho widgety zapnuté.
 Minimize = Minimalizovat
+Blend strip with maximised window = Prolnout pruh s maximalizovaným oknem
+Fills the bar strip with the colour of the maximised window below it = Vyplní pruh lišty barvou maximalizovaného okna pod ní

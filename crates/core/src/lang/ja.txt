@@ -573,3 +573,5 @@ Move right = 右へ移動
 Pill stays centered. Assign other islands to the left or right zone, or drag them on the bar. = ピルは常に中央に固定されます。他のアイランドは左または右ゾーンに配置するか、バー上でドラッグできます。
 System monitors only run while their widgets are enabled. = システムモニターはウィジェットが有効なときだけ動作します。
 Minimize = 最小化
+Blend strip with maximised window = 最大化したウィンドウとバーの帯を馴染ませる
+Fills the bar strip with the colour of the maximised window below it = バーの帯をその下の最大化ウィンドウの色で塗りつぶします

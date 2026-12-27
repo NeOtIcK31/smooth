@@ -46,6 +46,8 @@ pub enum Tick {
     Windows,
     /// Activate a window once its restore flight nears completion.
     Restore,
+    /// Update the window-matched gradient strip behind the bar.
+    Backdrop,
     /// Is anything covering a screen?
     Look,
     Cover,
@@ -680,8 +682,10 @@ impl App {
             Tick::Haul => self.haul(),
             Tick::Look => {
                 self.look_around();
+                self.update_strip_backdrop();
                 self.after(Tick::Look, 2000);
             }
+            Tick::Backdrop => self.update_strip_backdrop(),
             Tick::Cover => {
                 taskbar::cover_again();
                 if !self.run.trial && self.st.cfg.general.replace_taskbar && !(self.st.cfg.bar.reserve_space && self.st.cfg.bar.hide == Hide::Never) {
@@ -924,6 +928,7 @@ impl App {
         }
         if ACTIVATED.contains(&code) {
             self.activated();
+        self.after(Tick::Backdrop, 100);
             for s in &self.screens {
                 // A tray app's own popup must be free to appear over Quick settings.
                 if !self.tray_menu.as_ref().is_some_and(|menu| menu.input == s.input) {
@@ -1097,10 +1102,17 @@ impl App {
                 }
                 self.after(Tick::Windows, 40);
             }
-            Msg::Windows(wins::Change::Restored(_)) => self.after(Tick::Windows, 40),
+            Msg::Windows(wins::Change::Restored(h)) => {
+                for s in &mut self.screens {
+                    s.finish_flight(h);
+                }
+                self.after(Tick::Windows, 40);
+                self.after(Tick::Backdrop, 100);
+            }
             Msg::Windows(wins::Change::Foreground) => {
                 self.refresh_layout();
                 self.tray_foreground(false);
+                self.after(Tick::Backdrop, 100);
                 if self.game {
                     self.after(Tick::Windows, 40);
                 }
@@ -1556,6 +1568,7 @@ impl App {
         }
         (st.wins, st.owner, st.tasks) = (list, owner, tasks);
         self.activated();
+        self.after(Tick::Backdrop, 100);
         // The last window of the app that is being looked at is gone, so there is nothing to look at.
         if matches!(self.panel(), Some(What::Windows(id)) if !self.st.owner.values().any(|o| o == id)) {
             self.close(!self.soft);
@@ -2300,6 +2313,9 @@ impl App {
         if was.bar.pins != now.bar.pins || was.bar.start_pins != now.bar.start_pins {
             crate::search::pins_changed(&mut self.st);
         }
+        if was.bar.order != now.bar.order || was.bar.disk != now.bar.disk || was.bar.strip_backdrop != now.bar.strip_backdrop || was.bar.reserve_space != now.bar.reserve_space || was.bar.hide != now.bar.hide {
+            self.after(Tick::Backdrop, 60);
+        }
         if (was.bar.order != now.bar.order || was.bar.disk != now.bar.disk) && now.bar.order.contains(&Island::Disk) {
             self.later(Tick::Stats, 0);
         }
@@ -2362,7 +2378,15 @@ impl App {
     /// Restore or activate a window with a Smooth spring flight from its bar icon when minimized.
     pub fn restore_window(&mut self, h: isize, app_id: Option<&str>) {
         if wins::is_minimized(h) && !self.motion.reduced {
-            if let Some((r, max)) = wins::restored_rect(h).or_else(|| self.win_rects.get(&h).copied()) {
+            let placement = wins::restored_rect(h);
+            let cached = self.win_rects.get(&h).copied();
+            let target = match (placement, cached) {
+                (Some((pr, true)), _) => Some((pr, true)),
+                (Some((_, false)), Some((cr, false))) => Some((cr, false)),
+                (Some(p), _) => Some(p),
+                (None, c) => c,
+            };
+            if let Some((r, max)) = target {
                 let mid = util::monitor_at(r.cx() as i32, r.cy() as i32);
                 let motion = self.motion;
                 let launched = self.screens.iter_mut().find(|s| s.m.id == mid).and_then(|s| s.fly_window(h, r, max, app_id, false, motion));
@@ -2385,6 +2409,38 @@ impl App {
             self.poke(id, Poke::Hop(crate::surface::STEP));
         }
         wins::activate(h);
+    }
+    /// Blend the reserved bar strip with the color of the maximized window beneath it.
+    pub fn update_strip_backdrop(&mut self) {
+        let active = self.visible
+            && !self.game
+            && !self.run.trial
+            && self.st.cfg.general.replace_taskbar
+            && self.st.cfg.bar.hide == Hide::Never
+            && self.st.cfg.bar.reserve_space
+            && self.st.cfg.bar.strip_backdrop;
+        let edge = self.st.cfg.bar.edge;
+        let st = &self.st;
+        let motion = self.motion;
+        for s in &mut self.screens {
+            if !active || self.covered.contains(&s.m.id) {
+                s.set_strip_color(st, motion, None);
+                continue;
+            }
+            let own_open = self.shown.panel.as_ref().is_some_and(|p| p.monitor == s.m.id) || self.shown.menu.as_ref().is_some_and(|p| p.monitor == s.m.id);
+            if own_open {
+                continue;
+            }
+            let has_max = st.wins.iter().any(|w| w.monitor == s.m.id && !w.minimized && wins::is_maximized(w.hwnd));
+            if !has_max {
+                s.set_strip_color(st, motion, None);
+                continue;
+            }
+            let strip_h = (crate::layout::STRIP * s.scale).round() as i32;
+            let sample_y = if edge == Edge::Top { s.m.y + strip_h + 6 } else { s.m.y + s.m.h - strip_h - 6 };
+            let col = wins::sample_edge_color(s.m.x, sample_y, s.m.w);
+            s.set_strip_color(st, motion, col);
+        }
     }
     fn leave(&mut self) {
         for (h, _) in std::mem::take(&mut self.pending_restores) {

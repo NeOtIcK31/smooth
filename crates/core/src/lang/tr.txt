@@ -573,3 +573,5 @@ Move right = Sağa taşı
 Pill stays centered. Assign other islands to the left or right zone, or drag them on the bar. = Hap ortada sabit kalır. Diğer adaları sol veya sağ bölgeye atayın ya da çubukta sürükleyin.
 System monitors only run while their widgets are enabled. = Sistem izleyiciler yalnızca araç takımları açıkken çalışır.
 Minimize = Simge durumuna küçült
+Blend strip with maximised window = Çubuk şeridini büyütülmüş pencereyle uyarla
+Fills the bar strip with the colour of the maximised window below it = Çubuk şeridini altındaki büyütülmüş pencerenin rengiyle doldurur

@@ -204,6 +204,79 @@ pub fn exists(h: isize) -> bool {
 pub fn is_minimized(h: isize) -> bool {
     h != 0 && unsafe { IsIconic(hwnd(h)).as_bool() }
 }
+pub fn is_maximized(h: isize) -> bool {
+    h != 0 && unsafe { IsZoomed(hwnd(h)).as_bool() }
+}
+fn median_rgb(samples: &[(u8, u8, u8)]) -> Option<(u8, u8, u8)> {
+    if samples.is_empty() {
+        return None;
+    }
+    let mid = samples.len() / 2;
+    let mut rs: Vec<u8> = samples.iter().map(|c| c.0).collect();
+    let mut gs: Vec<u8> = samples.iter().map(|c| c.1).collect();
+    let mut bs: Vec<u8> = samples.iter().map(|c| c.2).collect();
+    rs.sort_unstable();
+    gs.sort_unstable();
+    bs.sort_unstable();
+    Some((rs[mid], gs[mid], bs[mid]))
+}
+/// Sample a horizontal strip on the desktop and return its median RGB color so text/icons/accents
+/// do not skew the matched window background color.
+pub fn sample_edge_color(x: i32, y: i32, w: i32) -> Option<(u8, u8, u8)> {
+    if w <= 16 {
+        return None;
+    }
+    unsafe {
+        let screen = GetDC(None);
+        if screen.is_invalid() {
+            return None;
+        }
+        let mem = CreateCompatibleDC(Some(screen));
+        if mem.is_invalid() {
+            let _ = ReleaseDC(None, screen);
+            return None;
+        }
+        let bmi = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
+                biSize: size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: w,
+                biHeight: -1, // top-down
+                biPlanes: 1,
+                biBitCount: 32,
+                biCompression: BI_RGB.0,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let mut bits = std::ptr::null_mut();
+        let Ok(bmp) = CreateDIBSection(Some(mem), &bmi, DIB_RGB_COLORS, &mut bits, None, 0) else {
+            let _ = DeleteDC(mem);
+            let _ = ReleaseDC(None, screen);
+            return None;
+        };
+        let old = SelectObject(mem, bmp.into());
+        let ok = BitBlt(mem, 0, 0, w, 1, Some(screen), x, y, SRCCOPY).is_ok();
+        let result = if ok && !bits.is_null() {
+            let px = std::slice::from_raw_parts(bits as *const u8, (w as usize) * 4);
+            let mut samples = Vec::with_capacity(16);
+            let start = w as f32 * 0.1;
+            let end = w as f32 * 0.9;
+            for i in 0..16 {
+                let sx = (start + (end - start) * (i as f32 / 15.0)).round() as usize;
+                let off = sx.min(w as usize - 1) * 4;
+                samples.push((px[off + 2], px[off + 1], px[off]));
+            }
+            median_rgb(&samples)
+        } else {
+            None
+        };
+        let _ = SelectObject(mem, old);
+        let _ = DeleteObject(bmp.into());
+        let _ = DeleteDC(mem);
+        let _ = ReleaseDC(None, screen);
+        result
+    }
+}
 /// Visible bounds of a non-minimized window in desktop pixels (without invisible resize borders),
 /// together with whether the window is maximized.
 pub fn window_rect(h: isize) -> Option<(Rect, bool)> {
@@ -786,5 +859,12 @@ mod tests {
         assert!(!is_shell_overlay("CabinetWClass", r"C:\Windows\explorer.exe"));
         assert!(!is_shell_overlay("Chrome_WidgetWin_1", r"C:\Program Files\Google\Chrome\Application\chrome.exe"));
         assert!(!is_shell_overlay("GLFW30", r"C:\Program Files\Java\bin\javaw.exe"));
+    }
+    #[test]
+    fn median_rgb_ignores_bright_text_outliers() {
+        let mut s = vec![(28, 30, 36); 13];
+        s.extend([(255, 255, 255), (240, 240, 245), (120, 180, 255)]);
+        assert_eq!(median_rgb(&s), Some((28, 30, 36)));
+        assert_eq!(median_rgb(&[]), None);
     }
 }

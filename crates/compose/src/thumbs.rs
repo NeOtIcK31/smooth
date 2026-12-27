@@ -150,6 +150,25 @@ impl Thumbs {
             }
         }
     }
+    /// Remove any active window flight for `src` immediately (e.g. atomic hand-off on restore end).
+    pub fn remove_flight(&mut self, src: isize) -> bool {
+        let Some(idx) = self.flights.iter().position(|f| f.source == src) else {
+            return false;
+        };
+        let f = self.flights.remove(idx);
+        unsafe {
+            let _ = DwmUnregisterThumbnail(f.id);
+            if let Some(t) = &self.tree {
+                let _ = t.host.RemoveVisual(&f.page);
+            }
+        }
+        if let Some(t) = &self.tree {
+            if !t.valid() || unsafe { t.dev.Commit() }.is_err() {
+                self.tree = None;
+            }
+        }
+        true
+    }
     /// Remove finished window flights and return the next deadline, if any.
     pub fn tick(&mut self, now: Instant) -> Option<Instant> {
         if self.flights.is_empty() {
@@ -528,7 +547,7 @@ fn spring_anim(dev: &IDCompositionDesktopDevice, from: f32, to: f32, spring: Spr
     Ok(anim)
 }
 
-fn opacity_anim(dev: &IDCompositionDesktopDevice, minimize: bool, duration: Duration, reveal: Duration) -> Result<IDCompositionAnimation> {
+fn opacity_anim(dev: &IDCompositionDesktopDevice, minimize: bool, duration: Duration, _reveal: Duration) -> Result<IDCompositionAnimation> {
     let anim = unsafe { dev.CreateAnimation()? };
     let dur = duration.as_secs_f32().max(0.05);
     unsafe {
@@ -539,14 +558,12 @@ fn opacity_anim(dev: &IDCompositionDesktopDevice, minimize: bool, duration: Dura
             let (c0, c1, c2, c3) = hermite_coeffs(1.0, 0.0, 0.0, 0.0, h);
             anim.AddCubic(fade_start as f64, c0, c1, c2, c3)?;
         } else {
-            let rise = 0.045f32.min(dur * 0.2);
+            let rise = 0.040f32.min(dur * 0.2);
             let (r0, r1, r2, r3) = hermite_coeffs(0.0, 0.0, 1.0, 0.0, rise);
             anim.AddCubic(0.0, r0, r1, r2, r3)?;
-            let fade_start = (reveal.as_secs_f32() + 0.030).min((dur - 0.025).max(rise)).max(rise);
             anim.AddCubic(rise as f64, 1.0, 0.0, 0.0, 0.0)?;
-            let h = (dur - fade_start).max(0.01);
-            let (f0, f1, f2, f3) = hermite_coeffs(1.0, 0.0, 0.0, 0.0, h);
-            anim.AddCubic(fade_start as f64, f0, f1, f2, f3)?;
+            anim.End(dur as f64, 1.0)?;
+            return Ok(anim);
         }
         anim.End(dur as f64, 0.0)?;
     }

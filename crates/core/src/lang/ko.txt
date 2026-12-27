@@ -572,3 +572,5 @@ Move right = 오른쪽으로 이동
 Pill stays centered. Assign other islands to the left or right zone, or drag them on the bar. = 알약은 항상 가운데에 고정됩니다. 다른 아일랜드는 왼쪽이나 오른쪽 영역에 배치하거나 바에서 드래그하세요.
 System monitors only run while their widgets are enabled. = 시스템 모니터는 해당 위젯이 켜져 있을 때만 실행됩니다.
 Minimize = 최소화
+Blend strip with maximised window = 최대화 창 색상으로 바 영역 채우기
+Fills the bar strip with the colour of the maximised window below it = 바 영역을 아래 최대화된 창의 색상으로 채웁니다

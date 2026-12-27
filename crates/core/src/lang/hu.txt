@@ -571,3 +571,5 @@ Move right = Mozgatás jobbra
 Pill stays centered. Assign other islands to the left or right zone, or drag them on the bar. = A kapszula középen marad. A többi szigetet a bal vagy jobb zónába teheted, vagy húzd őket a sávon.
 System monitors only run while their widgets are enabled. = A rendszerfigyelők csak akkor futnak, ha a widgetjeik be vannak kapcsolva.
 Minimize = Kis méret
+Blend strip with maximised window = Sáv illesztése a teljes ablakhoz
+Fills the bar strip with the colour of the maximised window below it = Kitölti a sáv területét az alatta lévő maximalizált ablak színével

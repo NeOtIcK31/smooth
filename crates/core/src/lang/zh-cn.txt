@@ -573,3 +573,5 @@ Move right = 向右移动
 Pill stays centered. Assign other islands to the left or right zone, or drag them on the bar. = 胶囊始终居中。将其余岛屿分配到左区或右区，或在栏上拖动。
 System monitors only run while their widgets are enabled. = 仅在启用对应小组件时才运行系统监控。
 Minimize = 最小化
+Blend strip with maximised window = 将状态栏背景与最大化窗口融为一体
+Fills the bar strip with the colour of the maximised window below it = 使用下方最大化窗口的颜色填充状态栏预留区域

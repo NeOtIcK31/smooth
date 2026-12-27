@@ -570,3 +570,5 @@ Move right = Сдвинуть вправо
 Pill stays centered. Assign other islands to the left or right zone, or drag them on the bar. = Пилюля всегда по центру. Назначьте остальные острова в левую или правую зону либо перетащите их на панели.
 System monitors only run while their widgets are enabled. = Мониторинг системы работает, только пока включены его виджеты.
 Minimize = Свернуть
+Blend strip with maximised window = Заливать полосу цветом развёрнутого окна
+Fills the bar strip with the colour of the maximised window below it = Заполняет полосу под панелью цветом развёрнутого окна рядом с ней

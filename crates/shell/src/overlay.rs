@@ -138,6 +138,10 @@ pub struct Overlay {
     gfx: Rc<Gfx>,
     _target: DesktopWindowTarget,
     /// The islands, and what opens above them.
+    strip_bg: SpriteVisual,
+    _strip_brush: CompositionLinearGradientBrush,
+    strip_stops: [CompositionColorGradientStop; 2],
+    strip_color: Option<(u8, u8, u8)>,
     bars: ContainerVisual,
     panels: ContainerVisual,
     touch: Touch,
@@ -193,8 +197,24 @@ impl Overlay {
         let root = c.CreateContainerVisual()?;
         target.SetRoot(&root)?;
         let (bars, panels) = (c.CreateContainerVisual()?, c.CreateContainerVisual()?);
+        let strip_bg = c.CreateSpriteVisual()?;
+        let strip_brush = c.CreateLinearGradientBrush()?;
+        strip_brush.SetStartPoint(windows_numerics::Vector2 { X: 0.0, Y: 0.0 })?;
+        strip_brush.SetEndPoint(windows_numerics::Vector2 { X: 0.0, Y: 1.0 })?;
+        let clear = smooth_compose::glass::ui_color(smooth_core::color::Color { r: 0.0, g: 0.0, b: 0.0, a: 0.0 });
+        let stop0 = c.CreateColorGradientStopWithOffsetAndColor(0.0, clear)?;
+        let stop1 = c.CreateColorGradientStopWithOffsetAndColor(1.0, clear)?;
+        strip_brush.ColorStops()?.Append(&stop0)?;
+        strip_brush.ColorStops()?.Append(&stop1)?;
+        strip_bg.SetBrush(&strip_brush)?;
+        strip_bg.SetOpacity(0.0)?;
+        let strip_h = (layout::STRIP * scale).round();
+        let strip_y = if st.cfg.bar.edge == Edge::Bottom { m.h as f32 - strip_h } else { 0.0 };
+        strip_bg.SetOffset(windows_numerics::Vector3 { X: 0.0, Y: strip_y, Z: 0.0 })?;
+        strip_bg.SetSize(windows_numerics::Vector2 { X: m.w as f32, Y: strip_h })?;
         let glow = st.pal.accent;
         let touch = Touch::new(gfx, (620.0 * scale, 150.0 * scale), glow.alpha(0.55))?;
+        root.Children()?.InsertAtBottom(&strip_bg)?;
         root.Children()?.InsertAtTop(&touch.visual)?;
         root.Children()?.InsertAtTop(&bars)?;
         root.Children()?.InsertAtTop(&panels)?;
@@ -207,6 +227,10 @@ impl Overlay {
             input_bounds: (0, 0, 1, 1),
             gfx: gfx.clone(),
             _target: target,
+            strip_bg,
+            _strip_brush: strip_brush,
+            strip_stops: [stop0, stop1],
+            strip_color: None,
             bars,
             panels,
             touch,
@@ -338,6 +362,51 @@ impl Overlay {
         win::visible(self.show, true);
         win::raise(self.show);
         self.thumbs.fly(hwnd, window_local, maximized, icon, minimize, spring, settle, duration, motion.win_restore_reveal(), 8.0 * self.scale)
+    }
+    /// Immediately remove any active restore/minimize flight for `hwnd` (atomic hand-off).
+    pub fn finish_flight(&mut self, hwnd: isize) {
+        self.thumbs.remove_flight(hwnd);
+    }
+    /// Blend the reserved bar strip seamlessly with the color of the maximized window next to it.
+    pub fn set_strip_color(&mut self, st: &State, motion: Motion, color: Option<(u8, u8, u8)>) {
+        let strip_h = (layout::STRIP * self.scale).round();
+        let strip_y = if st.cfg.bar.edge == Edge::Bottom { self.m.h as f32 - strip_h } else { 0.0 };
+        let _ = self.strip_bg.SetOffset(windows_numerics::Vector3 { X: 0.0, Y: strip_y, Z: 0.0 });
+        let _ = self.strip_bg.SetSize(windows_numerics::Vector2 { X: self.m.w as f32, Y: strip_h });
+        if color == self.strip_color {
+            return;
+        }
+        let had = self.strip_color.is_some();
+        self.strip_color = color;
+        let Some((r, g, b)) = color else {
+            let _ = smooth_compose::glass::fade(&self.strip_bg, None, 0.0, motion.popover(), Duration::ZERO);
+            return;
+        };
+        let (rf, gf, bf) = (r as f32 / 255.0, g as f32 / 255.0, b as f32 / 255.0);
+        let luma = 0.2126 * rf + 0.7152 * gf + 0.0722 * bf;
+        let shade = if luma < 0.5 { 0.92 } else { 0.97 };
+        let base = smooth_compose::glass::ui_color(smooth_core::color::Color { r: rf, g: gf, b: bf, a: 1.0 });
+        let outer = smooth_compose::glass::ui_color(smooth_core::color::Color { r: rf * shade, g: gf * shade, b: bf * shade, a: 1.0 });
+        let (c0, c1) = if st.cfg.bar.edge == Edge::Top { (outer, base) } else { (base, outer) };
+        if had && !motion.reduced {
+            let time = motion.content_in();
+            let c = &self.gfx.compositor;
+            for (stop, to) in [(&self.strip_stops[0], c0), (&self.strip_stops[1], c1)] {
+                if let Ok(a) = c.CreateColorKeyFrameAnimation() {
+                    let _ = a.InsertKeyFrame(1.0, to);
+                    let _ = a.SetDuration(smooth_compose::glass::span(time));
+                    let _ = stop.StartAnimation(h!("Color"), &a);
+                } else {
+                    let _ = stop.SetColor(to);
+                }
+            }
+        } else {
+            let _ = self.strip_stops[0].SetColor(c0);
+            let _ = self.strip_stops[1].SetColor(c1);
+        }
+        if !had {
+            let _ = smooth_compose::glass::fade(&self.strip_bg, None, 1.0, motion.content_in(), Duration::ZERO);
+        }
     }
     /// Bring everything on this screen in line with the state.
     pub fn refresh(&mut self, st: &State, motion: Motion, shown: &Shown, dirty: u32) -> Result<()> {

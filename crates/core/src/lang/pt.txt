@@ -574,3 +574,5 @@ Move right = Mover para a direita
 Pill stays centered. Assign other islands to the left or right zone, or drag them on the bar. = A pílula fica centralizada. Coloque as outras ilhas à esquerda ou direita, ou arraste-as na barra.
 System monitors only run while their widgets are enabled. = Os monitores do sistema só rodam enquanto seus widgets estão ativos.
 Minimize = Minimizar
+Blend strip with maximised window = Mesclar faixa com janela maximizada
+Fills the bar strip with the colour of the maximised window below it = Preenche a faixa da barra com a cor da janela maximizada abaixo dela

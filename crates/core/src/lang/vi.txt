@@ -574,3 +574,5 @@ Move right = Di chuyển sang phải
 Pill stays centered. Assign other islands to the left or right zone, or drag them on the bar. = Thanh pill luôn ở giữa. Gán các đảo khác vào vùng trái hoặc phải, hoặc kéo trên thanh.
 System monitors only run while their widgets are enabled. = Giám sát hệ thống chỉ chạy khi các tiện ích của nó được bật.
 Minimize = Thu nhỏ
+Blend strip with maximised window = Hòa nền dải thanh với cửa sổ phóng to
+Fills the bar strip with the colour of the maximised window below it = Tô dải thanh bằng màu của cửa sổ phóng to bên dưới

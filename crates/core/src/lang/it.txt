@@ -570,3 +570,5 @@ Move right = Sposta a destra
 Pill stays centered. Assign other islands to the left or right zone, or drag them on the bar. = La pillola resta centrata. Assegna le altre isole a sinistra o destra, o trascinale sulla barra.
 System monitors only run while their widgets are enabled. = I monitor di sistema sono attivi solo quando i relativi widget sono abilitati.
 Minimize = Riduci a icona
+Blend strip with maximised window = Fondi fascia con finestra massimizzata
+Fills the bar strip with the colour of the maximised window below it = Riempie la fascia della barra con il colore della finestra massimizzata sottostante
