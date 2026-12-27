@@ -13,7 +13,7 @@ use std::time::Duration;
 use windows::core::{w, Error, HSTRING};
 use windows::Win32::Foundation::E_FAIL;
 use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
-use windows::Win32::System::Registry::HKEY_CURRENT_USER;
+use windows::Win32::System::Registry::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE};
 use windows::Win32::System::Threading::CREATE_NO_WINDOW;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
@@ -23,6 +23,7 @@ const RUN: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 /// Task Manager's switch for it.
 const APPROVED: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run";
 const REMOVE: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\Smooth";
+const TASK_CACHE: &str = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Schedule\TaskCache\Tree\Smooth";
 
 fn exe() -> PathBuf {
     std::env::current_exe().unwrap_or_default()
@@ -31,16 +32,25 @@ fn wrong(m: impl std::fmt::Display) -> Error {
     Error::new(E_FAIL, m.to_string())
 }
 
+fn has_task() -> bool {
+    util::reg_text(HKEY_LOCAL_MACHINE, TASK_CACHE, "Id").is_some()
+}
 pub fn autostart() -> bool {
     let off = util::reg_bytes(HKEY_CURRENT_USER, APPROVED, APP).is_some_and(|b| b.first().is_some_and(|b| b & 1 != 0));
-    !off && util::reg_text(HKEY_CURRENT_USER, RUN, APP).is_some()
+    has_task() || (!off && util::reg_text(HKEY_CURRENT_USER, RUN, APP).is_some())
 }
 pub fn set_autostart(on: bool) -> Done {
     util::reg_delete(HKEY_CURRENT_USER, APPROVED, APP);
     if on {
-        util::reg_set_text(HKEY_CURRENT_USER, RUN, APP, &format!("\"{}\"", exe().display()))
+        if !has_task() {
+            return util::reg_set_text(HKEY_CURRENT_USER, RUN, APP, &format!("\"{}\"", exe().display()));
+        }
+        Ok(())
     } else {
         util::reg_delete(HKEY_CURRENT_USER, RUN, APP);
+        if has_task() {
+            let _ = Command::new("schtasks.exe").args(["/Delete", "/TN", APP, "/F"]).creation_flags(CREATE_NO_WINDOW.0).status();
+        }
         Ok(())
     }
 }

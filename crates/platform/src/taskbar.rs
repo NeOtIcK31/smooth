@@ -71,6 +71,22 @@ pub fn explorer_bars() -> Vec<HWND> {
     out
 }
 
+/// Wait until Explorer has created its taskbar window (`Shell_TrayWnd`), up to `timeout`.
+/// Prevents Smooth's own tray host (`Shell_TrayWnd`) from racing `explorer.exe` during early
+/// logon autostart. Returns immediately when Explorer is already running.
+pub fn wait_for_explorer(timeout: Duration) -> bool {
+    let deadline = Instant::now() + timeout;
+    loop {
+        if !explorer_bars().is_empty() {
+            return true;
+        }
+        if Instant::now() >= deadline {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
 // Commands of Explorer's taskbar. Microsoft does not document the numbers. The official ways look for the first taskbar and may find
 // ours, or end in a message that no program can open this.
 const RUN: usize = 401;
