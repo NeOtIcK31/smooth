@@ -163,9 +163,114 @@ fn language_name(id: u16) -> String {
 }
 /// The languages of the keyboards the user can switch between.
 pub fn typed_languages() -> Vec<String> {
-    let mut all = [windows::Win32::UI::Input::KeyboardAndMouse::HKL::default(); 32];
-    let n = unsafe { windows::Win32::UI::Input::KeyboardAndMouse::GetKeyboardLayoutList(Some(&mut all)) };
+    let mut all = [HKL::default(); 32];
+    let n = unsafe { GetKeyboardLayoutList(Some(&mut all)) };
     all.iter().take(n.max(0) as usize).map(|k| language_name(k.0 as usize as u16)).collect()
+}
+fn short_language_code(locale: &str) -> String {
+    locale
+        .split(['-', '_'])
+        .next()
+        .unwrap_or("")
+        .trim()
+        .to_ascii_uppercase()
+}
+fn next_hkl(list: &[isize], cur: isize) -> Option<isize> {
+    if list.len() < 2 {
+        return None;
+    }
+    let idx = list
+        .iter()
+        .position(|&h| h == cur)
+        .or_else(|| {
+            let lang = cur as usize & 0xffff;
+            list.iter().position(|&h| (h as usize & 0xffff) == lang)
+        });
+    Some(match idx {
+        Some(i) => list[(i + 1) % list.len()],
+        None => list[0],
+    })
+}
+fn resolve_layout_window(fg: HWND) -> HWND {
+    unsafe {
+        let mut gui = GUITHREADINFO { cbSize: size_of::<GUITHREADINFO>() as u32, ..Default::default() };
+        if GetGUIThreadInfo(0, &mut gui).is_ok() {
+            if !gui.hwndFocus.is_invalid() {
+                return gui.hwndFocus;
+            }
+            if !gui.hwndActive.is_invalid() {
+                return gui.hwndActive;
+            }
+        }
+        if fg.is_invalid() {
+            return fg;
+        }
+        let mut buf = [0u16; 64];
+        let n = GetClassNameW(fg, &mut buf);
+        if String::from_utf16_lossy(&buf[..n.max(0) as usize]) == "ApplicationFrameWindow" {
+            if let Ok(child) = FindWindowExW(Some(fg), None, w!("Windows.UI.Core.CoreWindow"), None) {
+                if !child.is_invalid() {
+                    return child;
+                }
+            }
+        }
+        fg
+    }
+}
+pub fn active_keyboard_layout() -> (isize, bool) {
+    unsafe {
+        let fg = GetForegroundWindow();
+        let target = resolve_layout_window(fg);
+        let mut pid = 0u32;
+        let tid = if target.is_invalid() { 0 } else { GetWindowThreadProcessId(target, Some(&mut pid)) };
+        let hkl = GetKeyboardLayout(tid);
+        let hkl = if hkl.0.is_null() { GetKeyboardLayout(0) } else { hkl };
+        let own = !target.is_invalid() && pid == GetCurrentProcessId();
+        (hkl.0 as isize, own)
+    }
+}
+pub fn active_keyboard_hkl() -> isize {
+    active_keyboard_layout().0
+}
+pub fn keyboard_layout_code(hkl: isize) -> String {
+    let lang_id = (hkl as usize & 0xffff) as u16;
+    short_language_code(&language_name(lang_id))
+}
+pub fn keyboard_layout() -> (isize, String) {
+    let hkl = active_keyboard_hkl();
+    (hkl, keyboard_layout_code(hkl))
+}
+pub fn switch_keyboard_layout() -> bool {
+    unsafe {
+        let mut all = [HKL::default(); 32];
+        let n = GetKeyboardLayoutList(Some(&mut all));
+        let hkls: Vec<isize> = all.iter().take(n.max(0) as usize).map(|k| k.0 as isize).collect();
+        let fg = GetForegroundWindow();
+        let target = resolve_layout_window(fg);
+        let mut pid = 0u32;
+        let tid = if target.is_invalid() { 0 } else { GetWindowThreadProcessId(target, Some(&mut pid)) };
+        let cur = GetKeyboardLayout(tid);
+        let cur = if cur.0.is_null() { GetKeyboardLayout(0) } else { cur };
+        let Some(next) = next_hkl(&hkls, cur.0 as isize) else { return false };
+        if target.is_invalid() || pid == GetCurrentProcessId() {
+            return ActivateKeyboardLayout(HKL(next as _), KLF_SETFORPROCESS).is_ok();
+        }
+        if PostMessageW(Some(target), WM_INPUTLANGCHANGEREQUEST, WPARAM(0), LPARAM(next)).is_ok() {
+            return true;
+        }
+        target != fg && PostMessageW(Some(fg), WM_INPUTLANGCHANGEREQUEST, WPARAM(0), LPARAM(next)).is_ok()
+    }
+}
+pub fn switch_keyboard_layout_forward() -> bool {
+    unsafe {
+        const INPUTLANGCHANGE_FORWARD: usize = 2;
+        let fg = GetForegroundWindow();
+        let target = resolve_layout_window(fg);
+        if !target.is_invalid() && PostMessageW(Some(target), WM_INPUTLANGCHANGEREQUEST, WPARAM(INPUTLANGCHANGE_FORWARD), LPARAM(0)).is_ok() {
+            return true;
+        }
+        !fg.is_invalid() && target != fg && PostMessageW(Some(fg), WM_INPUTLANGCHANGEREQUEST, WPARAM(INPUTLANGCHANGE_FORWARD), LPARAM(0)).is_ok()
+    }
 }
 pub fn system_look() -> SystemLook {
     const P: &str = r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize";
@@ -396,5 +501,21 @@ mod tests {
     #[test]
     fn sums() {
         assert_eq!(super::sha256(b"abc"), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+    }
+    #[test]
+    fn short_language_codes() {
+        for (input, want) in [("en-US", "EN"), ("ru-RU", "RU"), ("uk-UA", "UK"), ("zh-Hans-CN", "ZH"), ("pl", "PL"), ("", "")] {
+            assert_eq!(super::short_language_code(input), want, "{input}");
+        }
+    }
+    #[test]
+    fn next_hkl_cycles_and_matches_langid() {
+        assert_eq!(super::next_hkl(&[], 0), None);
+        assert_eq!(super::next_hkl(&[0x0409_0409], 0x0409_0409), None);
+        let list = [0x0409_0409, 0x0419_0419, 0x0415_0415];
+        assert_eq!(super::next_hkl(&list, 0x0409_0409), Some(0x0419_0419));
+        assert_eq!(super::next_hkl(&list, 0x0415_0415), Some(0x0409_0409));
+        assert_eq!(super::next_hkl(&list, 0x0000_0419), Some(0x0415_0415));
+        assert_eq!(super::next_hkl(&list, 0x0407_0407), Some(0x0409_0409));
     }
 }

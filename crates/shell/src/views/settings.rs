@@ -4,7 +4,6 @@ use super::welcome::mark;
 use crate::state::*;
 use crate::ui::*;
 use smooth_core::config::*;
-use smooth_core::date::minutes;
 use smooth_core::i18n::{plural, tr};
 use smooth_core::release::Version;
 use smooth_core::usage::seats;
@@ -55,14 +54,13 @@ pub fn draw(ui: &mut Ui, p: Page) {
         ui.p.icon(gl, q.cut_left(18.0), 15.0, if on { c.accent } else { c.dim });
         q.cut_left(11.0);
         ui.text(name, q, 13.0, if on { 600 } else { 400 }, c.text);
-        if x == Page::About && ui.st.update.newer().is_some() {
-            ui.p.circle(r.right() - 14.0, r.cy(), 3.5, c.accent);
-        }
     }
     ui.p.fill(rect(a.x, a.y + 16.0, 1.0, a.h - 32.0), 0.0, c.line);
     let mut a = a.inset(26.0, 16.0);
     let mut head = a.cut_top(42.0);
-    ui.icon_button(head.cut_right(34.0).center(32.0, 32.0), g::CLOSE, tr("Close"), Act::Close);
+    ui.icon_button(head.cut_right(34.0).center(32.0, 32.0), g::CLOSE, tr("Close"), Act::CloseSettings);
+    head.cut_right(4.0);
+    ui.icon_button(head.cut_right(34.0).center(32.0, 32.0), g::MINIMIZE, tr("Minimize"), Act::MinimizeSettings);
     ui.text(page(p).1, head, 20.0, 600, c.text);
     a.cut_top(8.0);
     // Measure the page by laying it out without painting.
@@ -259,12 +257,45 @@ fn rows(l: &mut List, p: Page) {
                 Hide::Covered => l.note(tr("The bar leaves while a window reaches it. The pill still comes out for notifications, codes and the volume.")),
                 Hide::Always => l.note(tr("The pill still comes out for notifications, codes and the volume.")),
             }
-            l.section(tr("Islands"));
-            l.note(tr("Drag islands along the bar to arrange them."));
+            l.section(tr("Zones"));
+            l.note(tr("Pill stays centered. Assign other islands to the left or right zone, or drag them on the bar."));
+            if let Some(q) = l.row(island_name(Island::Pill), "", 110.0) {
+                let badge = rect(q.right() - 104.0, q.cy() - 14.0, 104.0, 28.0);
+                l.ui.p.fill(badge, 14.0, l.ui.c.track);
+                l.ui.center(tr("Center"), badge, 12.0, 600, l.ui.c.dim);
+            }
+            for zone in [Zone::Left, Zone::Right] {
+                let mut items = cfg.bar.zone_items(zone);
+                items.retain(|i| *i != Island::ShowDesktop);
+                let len = items.len();
+                for (idx, i) in items.into_iter().enumerate() {
+                    let Some(q) = l.row(island_name(i), "", 216.0) else { continue };
+                    let r_btn = rect(q.right() - 32.0, q.cy() - 16.0, 32.0, 32.0);
+                    if idx + 1 < len {
+                        l.ui.icon_button(r_btn, g::RIGHT, tr("Move right"), Act::Set(Rc::new(move |c| c.bar.shift_in_zone(i, 1))));
+                    } else {
+                        l.ui.p.icon(g::RIGHT, r_btn, 15.0, l.ui.c.faint);
+                    }
+                    let l_btn = rect(r_btn.x - 36.0, q.cy() - 16.0, 32.0, 32.0);
+                    if idx > 0 {
+                        l.ui.icon_button(l_btn, g::LEFT, tr("Move left"), Act::Set(Rc::new(move |c| c.bar.shift_in_zone(i, -1))));
+                    } else {
+                        l.ui.p.icon(g::LEFT, l_btn, 15.0, l.ui.c.faint);
+                    }
+                    let seg = rect(l_btn.x - 140.0, q.cy() - 16.0, 132.0, 32.0);
+                    let set_zone = |z: Zone| Act::Set(Rc::new(move |c| c.bar.set_zone(i, z)));
+                    let from = l.ui.out.spots.len();
+                    l.ui.segments(seg, &[(tr("Left").into(), zone == Zone::Left, set_zone(Zone::Left)), (tr("Right").into(), zone == Zone::Right, set_zone(Zone::Right))]);
+                    l.ui.out.spots[from..].iter_mut().for_each(|s| s.detail = island_name(i).into());
+                }
+            }
+            l.section(tr("Widgets"));
+            l.note(tr("System monitors only run while their widgets are enabled."));
             l.button(tr("Tray icons"), "", tr("Choose"), Act::Open(What::Quick(Quick::Tray)));
+            l.toggle(tr("Keyboard layout"), tr("Shows the active input language and switches on click"), cfg.bar.keyboard_layout, |c| c.bar.keyboard_layout ^= true);
             for i in Island::ALL.iter().copied().filter(|i| !i.fixed() && *i != Island::Tray) {
                 let on = cfg.bar.order.contains(&i);
-                l.switch(island_name(i), "", on, Act::Set(Rc::new(move |c| if on { c.bar.order.retain(|x| *x != i) } else { c.bar.order.push(i) })));
+                l.switch(island_name(i), "", on, Act::Set(Rc::new(move |c| c.bar.toggle_island(i))));
             }
             if cfg.bar.order.contains(&Island::Disk) {
                 l.pick(tr("On the disk island"), "", picks!(cfg.bar.disk, bar.disk; tr("Free space") => DiskShows::Free, tr("Activity") => DiskShows::Activity));
@@ -348,6 +379,7 @@ fn rows(l: &mut List, p: Page) {
             l.section(tr("All shortcuts"));
             for (k, t) in [
                 ("Win", tr("Start and search")),
+                ("Win + X", tr("System menu")),
                 ("Win + 1…9", tr("Open or switch to an app on the bar")),
                 ("Win + Shift + 1…9", tr("New window of that app")),
                 ("Win + A", tr("Quick settings")),
@@ -463,23 +495,13 @@ fn rows(l: &mut List, p: Page) {
             l.note(tr("Login codes are forgotten when Smooth closes, unless you pin one. Notifications are only read while the home panel, the pill or login codes need them."));
             l.toggle(tr("Remember what I copy"), tr("Passwords from password managers are always skipped"), cfg.feeds.clipboard, |c| c.feeds.clipboard ^= true);
             l.section(tr("What goes online"));
-            l.note(tr("GitHub is asked for new versions, unless you switch that off. The rest only if you switch it on: weather (Open-Meteo), calendars at the addresses you add, public contributions from GitHub. Web searches open in your browser."));
+            l.note(tr("Only what you switch on goes online: weather (Open-Meteo), calendars at the addresses you add, public contributions from GitHub. Web searches open in your browser."));
             l.button(tr("Your data"), "", tr("Open folder"), Act::Url(smooth_platform::util::data_dir().to_string_lossy().into_owned()));
         }
         Page::About => {
             l.section(smooth_core::APP);
-            let u = &st.update;
             let title = format!("{} {}", tr("Version"), Version::own());
-            let last = || u.looked.map_or(String::new(), |t| tr("looked at {}").replace("{}", &st.clock(minutes(t))));
-            match (&u.stage, u.newer()) {
-                (Stage::Fetching(_) | Stage::Ready, _) => drop(l.row(&title, tr("Fetching the new version"), 0.0)),
-                (_, Some(r)) => l.button(&title, &tr("Smooth {} is here").replace("{}", &r.version.to_string()), tr("See what is new"), Act::Open(What::Update)),
-                (Stage::Looking, _) => drop(l.row(&title, tr("Looking for a new version…"), 0.0)),
-                (Stage::Failed(e), _) => l.button(&title, e, tr("Look again"), Act::LookForUpdate),
-                (Stage::Rest, None) if u.looked.is_some() => l.button(&title, &format!("{} · {}", tr("This is the newest version"), last()), tr("Look again"), Act::LookForUpdate),
-                (Stage::Rest, None) => l.button(&title, "", tr("Look for a new one"), Act::LookForUpdate),
-            }
-            l.toggle(tr("Look for new versions"), tr("Asks GitHub a few times a day; nothing is installed by itself"), cfg.general.updates, |c| c.general.updates ^= true);
+            let _ = l.row(&title, "", 0.0);
             l.note(tr("Free software under the GPL 3.0 licence. An independent project, not connected with Microsoft."));
             l.button(tr("Quit"), tr("The Windows taskbar comes back at once"), tr("Quit"), Act::Quit);
         }

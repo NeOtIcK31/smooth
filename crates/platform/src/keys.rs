@@ -20,6 +20,8 @@ pub enum Key {
     Notifications,
     Tray,
     Search,
+    /// Win+X: the system menu.
+    StartMenu,
     /// Win+V: what was copied.
     Clips,
     /// Ctrl+Win+V: the volume of each app, and where the sound goes.
@@ -35,6 +37,8 @@ pub enum Key {
     Mute,
     /// A shortcut that belongs to Windows, but Windows did not get to see it. With Shift?
     Native(u16, bool),
+    /// Passive hint that a layout-switch hotkey may have just changed the active keyboard layout.
+    LayoutHint,
 }
 
 /// Handle standalone Win while leaving Win combinations to Windows.
@@ -280,6 +284,7 @@ impl Machine {
                     0x4E if on.notes && !self.shift => Some(Key::Notifications),
                     // Win+Shift+S is a screenshot and stays with Windows.
                     0x53 | 0x51 if !self.shift => Some(Key::Search),
+                    0x58 if !self.shift => Some(Key::StartMenu),
                     _ => None,
                 };
                 if let Some(k) = k {
@@ -370,6 +375,7 @@ unsafe extern "system" fn hook(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
                             p(Key::SwitchDone);
                         }
                     }
+                    let vk = VIRTUAL_KEY(k.vkCode as u16);
                     let v = m.step(k.vkCode as u16, down, &on, k.time, injected);
                     if v.key == Some(Key::Native(VK_S.0, true)) {
                         SNIP.store(GetTickCount64(), Relaxed);
@@ -380,6 +386,15 @@ unsafe extern "system" fn hook(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
                             SWITCHING.store(true, Relaxed);
                         }
                         p(key);
+                    } else if !down && !v.swallow && v.key.is_none() {
+                        let layout_combo = (matches!(vk, VK_LSHIFT | VK_RSHIFT | VK_SHIFT) && (held(VK_MENU) || held(VK_CONTROL)))
+                            || (matches!(vk, VK_LMENU | VK_RMENU | VK_MENU | VK_LCONTROL | VK_RCONTROL | VK_CONTROL) && held(VK_SHIFT))
+                            || (vk == VK_SPACE && (held(VK_LWIN) || held(VK_RWIN)));
+                        if layout_combo {
+                            if let Some(p) = post.as_ref() {
+                                p(Key::LayoutHint);
+                            }
+                        }
                     }
                     v
                 });
@@ -730,6 +745,18 @@ mod tests {
         assert!(v.iter().all(|v| *v == Verdict::default()));
         let v = run(&mut Machine::default(), &On { win: false, ..ALL }, &[(CTRL, true), (ESC, true), (ESC, false), (CTRL, false)]);
         assert!(v.iter().all(|v| *v == Verdict::default()));
+    }
+    #[test]
+    fn win_x_opens_start_menu() {
+        const X: u16 = 0x58;
+        const SHIFT: u16 = VK_LSHIFT.0;
+        let v = run(&mut Machine::default(), &ALL, &[(LWIN, true), (X, true), (X, false), (LWIN, false)]);
+        assert_eq!(v[1], Verdict { swallow: true, mask: true, key: Some(Key::StartMenu) });
+        assert!(v[2].swallow && v[3].mask && v[3].key.is_none());
+        let v = run(&mut Machine::default(), &On { win: false, ..ALL }, &[(LWIN, true), (X, true), (X, false), (LWIN, false)]);
+        assert!(v.iter().all(|v| v.key.is_none() && !v.swallow));
+        let v = run(&mut Machine::default(), &ALL, &[(LWIN, true), (SHIFT, true), (X, true), (X, false), (SHIFT, false), (LWIN, false)]);
+        assert!(v.iter().all(|v| v.key.is_none()));
     }
     #[test]
     fn everything_off_changes_nothing() {

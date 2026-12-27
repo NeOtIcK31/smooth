@@ -27,28 +27,51 @@ pub fn row<K: Copy>(items: &[Item<K>], width: f32, gap: f32) -> Vec<Placed<K>> {
     out
 }
 
+/// Pin `center` strictly to the middle of the screen, with `left` hugging its left edge and
+/// `right` hugging its right edge.
+pub fn anchored<K: Copy>(left: &[Item<K>], center: Item<K>, right: &[Item<K>], width: f32, gap: f32, margin: f32) -> Vec<Placed<K>> {
+    let span = |v: &[Item<K>]| if v.is_empty() { 0.0 } else { v.iter().map(|i| i.w).sum::<f32>() + gap * (v.len() - 1) as f32 };
+    let cx = ((width - center.w) / 2.0).round().clamp(margin, (width - margin - center.w).max(margin));
+    let mut out = Vec::with_capacity(left.len() + 1 + right.len());
+    let mut lx = cx - gap - span(left);
+    for i in left {
+        out.push(Placed { kind: i.kind, x: lx, w: i.w });
+        lx += i.w + gap;
+    }
+    out.push(Placed { kind: center.kind, x: cx, w: center.w });
+    let mut rx = cx + center.w + gap;
+    for i in right {
+        out.push(Placed { kind: i.kind, x: rx, w: i.w });
+        rx += i.w + gap;
+    }
+    out
+}
+
 /// One island of a row takes a different width and the others make room for it. `hold` says which
-/// point of it stays where it was: 0 is the left edge, 1 the right one. Who no longer fits is left out.
+/// point of it stays where it was: 0 is the left edge, 1 the right one. Neighbours are only pushed
+/// outward when needed (sparse 3-zone islands stay in place). Who no longer fits is left out.
 pub fn grow<K: Copy + PartialEq>(row: &[Placed<K>], who: K, w: f32, hold: f32, width: f32, gap: f32, margin: f32) -> Vec<Placed<K>> {
     let Some(at) = row.iter().position(|p| p.kind == who) else { return row.to_vec() };
     let (old, last) = (row[at], (width - margin - w).max(margin));
     let new = Placed { x: (old.x + (old.w - w) * hold).round().clamp(margin, last), w, ..old };
     let mut out = vec![new];
-    let mut x = new.x;
+    let mut limit = new.x;
     for p in row[..at].iter().rev() {
-        x -= gap + p.w;
-        if x < margin {
+        let nx = p.x.min(limit - gap - p.w);
+        if nx < margin {
             break;
         }
-        out.insert(0, Placed { x, ..*p });
+        out.insert(0, Placed { x: nx, ..*p });
+        limit = nx;
     }
-    let mut x = new.x + new.w + gap;
+    let mut limit = new.x + new.w + gap;
     for p in &row[at + 1..] {
-        if x + p.w > width - margin {
+        let nx = p.x.max(limit);
+        if nx + p.w > width - margin {
             break;
         }
-        out.push(Placed { x, ..*p });
-        x += p.w + gap;
+        out.push(Placed { x: nx, ..*p });
+        limit = nx + p.w + gap;
     }
     out
 }
@@ -182,5 +205,34 @@ mod tests {
         assert_eq!(b, (400, 420, 1120, 660));
         assert!(b.2 < 1920 && b.3 < 1080);
         assert_eq!(input_bounds(&[(-40, 1030, 2000, 1120, 18)], 1920, 1080), (0, 1030, 1920, 50));
+    }
+    #[test]
+    fn anchored_pins_center_and_hugs_neighbors() {
+        let p = anchored(&[it('a', 120.0), it('b', 80.0)], it('p', 200.0), &[it('s', 180.0)], 1920.0, 8.0, 8.0);
+        assert_eq!(p[2], Placed { kind: 'p', x: 860.0, w: 200.0 });
+        assert_eq!(p[1], Placed { kind: 'b', x: 860.0 - 8.0 - 80.0, w: 80.0 });
+        assert_eq!(p[0], Placed { kind: 'a', x: p[1].x - 8.0 - 120.0, w: 120.0 });
+        assert_eq!(p[3], Placed { kind: 's', x: 860.0 + 200.0 + 8.0, w: 180.0 });
+        let p2 = anchored(&[], it('p', 200.0), &[it('x', 500.0)], 1920.0, 8.0, 8.0);
+        assert_eq!(p2[0], Placed { kind: 'p', x: 860.0, w: 200.0 });
+        assert_eq!(p2[1], Placed { kind: 'x', x: 1068.0, w: 500.0 });
+        // Expanding a left item with hold = 1.0 expands leftward without moving center or right.
+        let gl = grow(&p, 'b', 160.0, 1.0, 1920.0, 8.0, 8.0);
+        assert_eq!(gl[2], p[2]);
+        assert_eq!(gl[3], p[3]);
+        assert_eq!(gl[1], Placed { kind: 'b', x: p[1].x - 80.0, w: 160.0 });
+        assert_eq!(gl[0].x + gl[0].w + 8.0, gl[1].x);
+        // Expanding a right item with hold = 0.0 expands rightward without moving center or left.
+        let gr = grow(&p, 's', 300.0, 0.0, 1920.0, 8.0, 8.0);
+        assert_eq!(gr[0], p[0]);
+        assert_eq!(gr[1], p[1]);
+        assert_eq!(gr[2], p[2]);
+        assert_eq!(gr[3], Placed { kind: 's', x: p[3].x, w: 300.0 });
+        // Expanding center with hold = 0.5 expands symmetrically and pushes neighbors outward.
+        let gc = grow(&p, 'p', 460.0, 0.5, 1920.0, 8.0, 8.0);
+        assert_eq!(gc[2], Placed { kind: 'p', x: 730.0, w: 460.0 });
+        assert_eq!(gc[1].x + gc[1].w + 8.0, gc[2].x);
+        assert_eq!(gc[0].x + gc[0].w + 8.0, gc[1].x);
+        assert_eq!(gc[3].x, gc[2].x + gc[2].w + 8.0);
     }
 }

@@ -89,6 +89,13 @@ impl Engine {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Zone {
+    Left,
+    Center,
+    Right,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Island {
@@ -160,8 +167,6 @@ pub struct General {
     pub clock: Clock,
     pub week_starts_monday: bool,
     pub welcomed: bool,
-    /// Ask GitHub for new versions.
-    pub updates: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -199,6 +204,8 @@ pub struct Bar {
     pub middle_click_closes: bool,
     pub labels: bool,
     pub disk: DiskShows,
+    /// Show active keyboard layout in the Status island and switch on click.
+    pub keyboard_layout: bool,
     /// App ids. `None` until the first change: then the taskbar's own pins are used.
     pub pins: Option<Vec<String>>,
     pub hidden_apps: Vec<String>,
@@ -209,6 +216,61 @@ pub struct Bar {
 }
 
 impl Bar {
+    pub fn zone(&self, i: Island) -> Zone {
+        if i == Island::Pill {
+            return Zone::Center;
+        }
+        let pill = self.order.iter().position(|x| *x == Island::Pill).unwrap_or(0);
+        match self.order.iter().position(|x| *x == i) {
+            Some(at) if at < pill => Zone::Left,
+            _ => Zone::Right,
+        }
+    }
+    pub fn zone_items(&self, z: Zone) -> Vec<Island> {
+        let pill = self.order.iter().position(|x| *x == Island::Pill).unwrap_or(0);
+        match z {
+            Zone::Left => self.order[..pill].to_vec(),
+            Zone::Center => vec![Island::Pill],
+            Zone::Right => self.order.get(pill + 1..).unwrap_or(&[]).to_vec(),
+        }
+    }
+    pub fn set_zone(&mut self, i: Island, z: Zone) {
+        if i == Island::Pill || z == Zone::Center || !self.order.contains(&i) {
+            return;
+        }
+        self.order.retain(|x| *x != i);
+        let pill = self.order.iter().position(|x| *x == Island::Pill).unwrap_or(0);
+        match z {
+            Zone::Left => self.order.insert(pill, i),
+            Zone::Right => self.order.push(i),
+            Zone::Center => {}
+        }
+    }
+    pub fn shift_in_zone(&mut self, i: Island, delta: isize) {
+        if i == Island::Pill || delta == 0 {
+            return;
+        }
+        let Some(pos) = self.order.iter().position(|x| *x == i) else { return };
+        let Some(pill) = self.order.iter().position(|x| *x == Island::Pill) else { return };
+        let (start, end) = if pos < pill { (0, pill) } else { (pill + 1, self.order.len()) };
+        let next = pos as isize + delta;
+        if next >= start as isize && next < end as isize {
+            self.order.swap(pos, next as usize);
+        }
+    }
+    pub fn toggle_island(&mut self, i: Island) {
+        if i.fixed() {
+            return;
+        }
+        if self.order.contains(&i) {
+            self.order.retain(|x| *x != i);
+        } else {
+            self.order.push(i);
+        }
+    }
+    pub fn has_stats(&self) -> bool {
+        self.order.iter().any(|i| matches!(i, Island::Memory | Island::Cpu | Island::Disk | Island::Network))
+    }
     pub fn toggle_tray_pin(&mut self, key: &str) {
         if self.tray_pins.iter().any(|k| k == key) {
             self.tray_pins.retain(|k| k != key);
@@ -316,7 +378,6 @@ impl Default for General {
             clock: Clock::Auto,
             week_starts_monday: true,
             welcomed: false,
-            updates: true,
         }
     }
 }
@@ -351,6 +412,7 @@ impl Default for Bar {
             middle_click_closes: false,
             labels: true,
             disk: DiskShows::Free,
+            keyboard_layout: true,
             pins: None,
             hidden_apps: vec![],
             icons: BTreeMap::new(),
@@ -557,5 +619,29 @@ mod tests {
         let c = Config::parse("[look]\ntint = 9.0\naccent = \"red\"\n[alerts]\nseconds = 0\n");
         assert_eq!((c.look.tint, c.look.accent.as_str(), c.alerts.seconds), (0.95, "", 2));
         assert_eq!(Config::parse("[look]\naccent = \"windows\"\n").look.accent, "windows");
+    }
+    #[test]
+    fn bar_zone_helpers_keep_pill_as_divider() {
+        let mut c = Config::parse("[bar]\norder = [\"apps\", \"cpu\", \"pill\", \"status\", \"ai\"]");
+        let b = &mut c.bar;
+        assert_eq!(b.zone(Island::Apps), Zone::Left);
+        assert_eq!(b.zone(Island::Pill), Zone::Center);
+        assert_eq!(b.zone(Island::Status), Zone::Right);
+        assert_eq!(b.zone_items(Zone::Left), [Island::Apps, Island::Cpu]);
+        assert_eq!(b.zone_items(Zone::Center), [Island::Pill]);
+        assert_eq!(b.zone_items(Zone::Right), [Island::Status, Island::Ai]);
+        // Shift stops at Pill boundary.
+        b.shift_in_zone(Island::Cpu, 1);
+        assert_eq!(b.zone_items(Zone::Left), [Island::Apps, Island::Cpu]);
+        b.shift_in_zone(Island::Cpu, -1);
+        assert_eq!(b.zone_items(Zone::Left), [Island::Cpu, Island::Apps]);
+        b.set_zone(Island::Cpu, Zone::Right);
+        assert_eq!(b.zone_items(Zone::Left), [Island::Apps]);
+        assert_eq!(b.zone_items(Zone::Right), [Island::Status, Island::Ai, Island::Cpu]);
+        assert!(b.has_stats());
+        b.toggle_island(Island::Cpu);
+        assert!(!b.has_stats());
+        b.toggle_island(Island::Pill);
+        assert_eq!(b.zone(Island::Pill), Zone::Center);
     }
 }

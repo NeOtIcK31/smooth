@@ -7,7 +7,6 @@ use smooth_core::date::{minutes, Date};
 use smooth_core::edit::TextBox;
 use smooth_core::feeds::{Town, Weather};
 use smooth_core::ics::Event;
-use smooth_core::release::{Release, Version};
 use smooth_core::stash::{Sort, Stash};
 use smooth_core::store::{OwnEvent, ScreenTime, Todo};
 use smooth_core::tasks::Task;
@@ -31,8 +30,6 @@ pub enum What {
     Clips,
     /// The screenshot that was just taken.
     Shot,
-    /// A new version, and what is new in it.
-    Update,
     Switcher,
     Quick(Quick),
     Widget(Island),
@@ -65,6 +62,7 @@ pub enum Menu {
     Uninstall(String),
     File(String),
     Bar,
+    Start,
     Power,
     /// The languages to choose from.
     Language,
@@ -220,18 +218,19 @@ pub enum Act {
     Wallpaper(String),
     ScreenDay(i64),
     Url(String),
+    Terminal,
     Reveal(String),
     Copy(String),
     Town(Town),
     Set(Change),
     Autostart(bool),
     Claude(Claude),
-    /// Ask for a new version now.
-    LookForUpdate,
-    Update,
     ColorPicker,
     Quit,
     RestartExplorer,
+    SwitchLayout,
+    CloseSettings,
+    MinimizeSettings,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -280,36 +279,6 @@ pub enum To {
     Sender,
     /// A thread of T3 Code.
     Thread(String),
-    Update,
-}
-
-/// What is known about new versions.
-#[derive(Clone, Debug, Default)]
-pub struct Update {
-    /// The newest one, which may be the one that is running.
-    pub release: Option<Release>,
-    pub stage: Stage,
-    /// When GitHub answered last, in local time.
-    pub looked: Option<i64>,
-}
-#[derive(Clone, Debug, Default, PartialEq)]
-pub enum Stage {
-    #[default]
-    Rest,
-    Looking,
-    Fetching(f32),
-    /// In place; this copy is about to end.
-    Ready,
-    Failed(String),
-}
-impl Update {
-    /// A version newer than this one.
-    pub fn newer(&self) -> Option<&Release> {
-        self.release.as_ref().filter(|r| r.version > Version::own())
-    }
-    pub fn busy(&self) -> bool {
-        matches!(self.stage, Stage::Fetching(_) | Stage::Ready)
-    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -371,6 +340,7 @@ pub struct State {
     pub wanted: RefCell<HashSet<String>>,
 
     pub track: Option<os::media::Track>,
+    pub media_switch_until: Option<Instant>,
     pub players: Vec<os::media::Player>,
     pub cover: Option<(Arc<Pixels>, Rc<Bitmap>, Option<Color>)>,
     pub levels: [f32; os::audio::BANDS],
@@ -378,6 +348,7 @@ pub struct State {
     pub mixer: bool,
     pub net: os::net::Net,
     pub battery: Option<os::power::Battery>,
+    pub layout: String,
     pub screens: Vec<os::power::Screen>,
     pub mode: Option<os::power::Mode>,
     pub plans: Vec<os::power::Plan>,
@@ -408,7 +379,6 @@ pub struct State {
     pub accounts: Vec<Plan>,
     pub found: crate::jobs::Found,
     pub github: Vec<(Date, u8, u32)>,
-    pub update: Update,
     pub wallpaper: Option<Rc<Bitmap>>,
     pub wallpapers: Vec<String>,
     pub recent: Vec<(String, String)>,
@@ -461,6 +431,7 @@ impl State {
             icons: Default::default(),
             wanted: Default::default(),
             track: None,
+            media_switch_until: None,
             players: vec![],
             cover: None,
             levels: Default::default(),
@@ -468,6 +439,7 @@ impl State {
             mixer: false,
             net: Default::default(),
             battery: None,
+            layout: String::new(),
             screens: vec![],
             mode: None,
             plans: vec![],
@@ -493,7 +465,6 @@ impl State {
             accounts: vec![],
             found: Default::default(),
             github: vec![],
-            update: Update::default(),
             wallpaper: None,
             wallpapers: vec![],
             recent: vec![],
@@ -606,7 +577,7 @@ impl State {
             Pill::Code
         } else if self.timer.is_some() {
             Pill::Timer
-        } else if self.track.as_ref().is_some_and(|t| t.playing) {
+        } else if self.track.as_ref().is_some_and(|t| t.playing || self.media_switch_until.is_some_and(|u| u > now)) {
             Pill::Media
         } else if let Some((start, title)) = self.next_event() {
             Pill::Next(start, title.into())
@@ -712,5 +683,29 @@ mod tests {
         st.now = d.at(23 * 60 + 30);
         st.own = vec![own("Birthday", d.add(1).at(0))];
         assert_eq!(st.next_event(), None);
+    }
+    #[test]
+    fn media_switch_keeps_pill_on_media() {
+        let mut st = State::new(Config::default(), os::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None });
+        let d = Date::new(2026, 12, 24);
+        st.now = d.at(14 * 60 + 30);
+        st.own = vec![OwnEvent { title: "Call".into(), start: d.at(14 * 60 + 45) }];
+        st.track = Some(os::media::Track {
+            title: "Song".into(),
+            artist: "Artist".into(),
+            app: "Player".into(),
+            playing: false,
+            position: 0.0,
+            duration: 180.0,
+            at: Instant::now(),
+            can_seek: true,
+            can_prev: true,
+            can_next: true,
+            sources: 1,
+            cover: None,
+        });
+        assert!(matches!(st.pill(), Pill::Next(..)));
+        st.media_switch_until = Some(Instant::now() + Duration::from_secs(2));
+        assert_eq!(st.pill(), Pill::Media);
     }
 }

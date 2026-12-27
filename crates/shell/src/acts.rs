@@ -146,6 +146,8 @@ impl App {
                         (t.position, t.at, t.playing) = (t.now(), Instant::now(), !t.playing);
                         self.dirty |= topic::MEDIA;
                     }
+                } else if matches!(c, media::Cmd::Prev | media::Cmd::Next) {
+                    self.st.media_switch_until = Some(Instant::now() + Duration::from_millis(1800));
                 }
                 let _ = self.to.media.send(c);
             }
@@ -360,6 +362,15 @@ impl App {
                     util::open(&u);
                 });
             }
+            Act::Terminal => {
+                self.expect();
+                self.close(false);
+                util::thread("open", || {
+                    if !util::open("wt.exe") {
+                        util::open("powershell.exe");
+                    }
+                });
+            }
             Act::Reveal(p) => {
                 self.expect();
                 self.close(false);
@@ -398,14 +409,6 @@ impl App {
                 self.st.claude_ready = crate::install::claude_ready();
                 self.dirty |= topic::VIEW | topic::LIMITS;
             }
-            Act::LookForUpdate => self.look_for_update(),
-            Act::Update => {
-                if let (Some(r), false) = (self.st.update.newer().cloned(), self.st.update.busy()) {
-                    self.st.update.stage = Stage::Fetching(0.0);
-                    self.dirty |= topic::UPDATE;
-                    crate::update::fetch(&self.link, r, self.run.trial);
-                }
-            }
             Act::ColorPicker => {
                 self.close(false);
                 crate::pick::colour(&self.link);
@@ -423,6 +426,18 @@ impl App {
                     util::run("explorer.exe", "", false);
                 }
             }),
+            Act::SwitchLayout => {
+                let before = self.layout_hkl;
+                let _ = util::switch_keyboard_layout();
+                self.layout_retry = Some(before);
+                self.after(Tick::Layout, 50);
+            }
+            Act::CloseSettings => self.close_settings(),
+            Act::MinimizeSettings => {
+                if let Some(w) = &self.settings {
+                    crate::win::minimize(w.hwnd);
+                }
+            }
         }
     }
 

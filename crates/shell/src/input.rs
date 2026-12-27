@@ -41,6 +41,16 @@ pub enum Grab {
     Island(Island),
     /// A window hanging on the pointer by its picture.
     Window,
+    /// Dragging the standalone Settings window by its header or sidebar.
+    SettingsDrag { win: isize, ox: i32, oy: i32 },
+}
+impl Grab {
+    fn clone_slide_or_none(&self) -> Option<(Slide, Rect, bool)> {
+        match self {
+            Grab::Slide(s, r, thick) => Some((s.clone(), *r, *thick)),
+            _ => None,
+        }
+    }
 }
 
 /// Pointer travel that turns a click into a drag.
@@ -63,7 +73,16 @@ impl App {
             Ev::Leave(h) => {
                 // Automatic checks only pretend to have a pointer, so Windows says it is not here.
                 if matches!(self.grab, Grab::None) && !self.run.hands_off {
-                    if let Some(n) = self.index(h) {
+                    if self.is_settings(h) {
+                        if let Some(w) = &mut self.settings {
+                            let st = &self.st;
+                            let motion = self.motion;
+                            let _ = w.with(st, motion, |cx, s| s.page.hover(cx, None));
+                        }
+                        if self.hover.is_some_and(|x| x.0 == h) {
+                            self.hover = None;
+                        }
+                    } else if let Some(n) = self.index(h) {
                         self.point(n, None);
                     }
                 }
@@ -98,6 +117,10 @@ impl App {
         self.after(Tick::Reveal, 30);
     }
     fn moved(&mut self, h: isize, sx: i32, sy: i32) {
+        if self.is_settings(h) {
+            self.moved_settings(h, sx, sy);
+            return;
+        }
         let Some(n) = self.index(h) else { return };
         let pos = (sx, sy);
         self.last = pos;
@@ -176,7 +199,38 @@ impl App {
                 let i = *i;
                 self.drag_island(n, i, x);
             }
-            Grab::Window => {}
+            Grab::Window | Grab::SettingsDrag { .. } => {}
+        }
+    }
+    fn moved_settings(&mut self, h: isize, sx: i32, sy: i32) {
+        self.last = (sx, sy);
+        if let Grab::SettingsDrag { win, ox, oy } = self.grab {
+            if win == h {
+                win::move_window(h, sx - ox, sy - oy);
+            }
+            return;
+        }
+        let Some(w) = &self.settings else { return };
+        let (x, y) = w.local_point(sx, sy);
+        if let Grab::Text(f, _) = self.grab {
+            self.place_caret_in_settings(f, x, true);
+            return;
+        }
+        match self.grab.clone_slide_or_none() {
+            Some((s, r, thick)) => self.slide(&s, r, thick, x),
+            None => {
+                let hit = w.hit(x, y);
+                let spot_role = hit.and_then(|p| w.spot(p).map(|(s, _)| s.role));
+                if self.hover != hit.map(|p| (h, Slot::Sheet, Some(p))) {
+                    self.hover = hit.map(|p| (h, Slot::Sheet, Some(p)));
+                    let st = &self.st;
+                    let motion = self.motion;
+                    if let Some(w) = &mut self.settings {
+                        let _ = w.with(st, motion, |cx, s| s.page.hover(cx, hit));
+                    }
+                }
+                win::text_cursor(spot_role == Some(Role::Field));
+            }
         }
     }
 
@@ -337,6 +391,10 @@ impl App {
     }
 
     fn press(&mut self, h: isize, button: Button, sx: i32, sy: i32) {
+        if self.is_settings(h) {
+            self.press_settings(h, button, sx, sy);
+            return;
+        }
         let Some(n) = self.index(h) else { return };
         if matches!(self.grab, Grab::Window) {
             // Any other button means "never mind".
@@ -422,6 +480,10 @@ impl App {
     }
 
     fn release(&mut self, h: isize, button: Button, sx: i32, sy: i32) {
+        if self.is_settings(h) {
+            self.release_settings(h, button, sx, sy);
+            return;
+        }
         let Some(n) = self.index(h) else { return };
         if matches!(self.grab, Grab::Window) {
             self.moved(h, sx, sy);
@@ -511,8 +573,107 @@ impl App {
                 self.shown.cargo = None;
                 self.dirty |= topic::VIEW;
             }
-            Grab::Text(..) => {}
+            Grab::Text(..) | Grab::SettingsDrag { .. } => {}
         }
+    }
+    fn press_settings(&mut self, h: isize, button: Button, sx: i32, sy: i32) {
+        let Some(w) = &self.settings else { return };
+        let (x, y) = w.local_point(sx, sy);
+        if self.shown.menu.is_some() {
+            self.close_menu();
+            return;
+        }
+        let Some(place) = w.hit(x, y) else {
+            if button == Button::Left && w.in_drag_area(x, y) {
+                let (wx, wy) = win::window_origin(h);
+                win::capture(Some(h));
+                self.grab = Grab::SettingsDrag { win: h, ox: sx - wx, oy: sy - wy };
+            } else {
+                self.set_field(None);
+            }
+            return;
+        };
+        let Some((spot, r)) = w.spot(place).map(|(s, r)| (s.clone(), r)) else { return };
+        win::capture(Some(h));
+        self.grab = match (&spot.act, button) {
+            (Act::Slide(s), Button::Left) => {
+                let thick = spot.r.h > 26.0;
+                self.slide(s, r, thick, x);
+                Grab::Slide(s.clone(), r, thick)
+            }
+            (Act::Field(f), Button::Left) => {
+                self.set_field(Some(*f));
+                self.place_caret_in_settings(*f, x, win::held(VK_SHIFT));
+                Grab::Text(*f, Slot::Sheet)
+            }
+            _ => {
+                let st = &self.st;
+                let motion = self.motion;
+                if let Some(w) = &mut self.settings {
+                    let _ = w.with(st, motion, |cx, s| s.page.press(cx, place, Some((x, y))));
+                }
+                Grab::Press { win: h, slot: Slot::Sheet, place, label: spot.label.clone(), button, x, y, drag: None, take: None }
+            }
+        };
+    }
+    fn release_settings(&mut self, h: isize, button: Button, sx: i32, sy: i32) {
+        let grab = std::mem::replace(&mut self.grab, Grab::None);
+        win::capture(None);
+        match grab {
+            Grab::SettingsDrag { .. } => {
+                if let Some(w) = &mut self.settings {
+                    let (ox, oy) = win::window_origin(w.hwnd);
+                    let mid = util::monitor_at(ox + 100, oy + 40);
+                    let monitors = util::monitors();
+                    if let Some(m) = monitors.iter().find(|m| m.id == mid) {
+                        let want = m.scale * self.st.cfg.general.size.factor();
+                        if (w.scale - want).abs() > 0.01 {
+                            let solid = !self.st.look.transparency || self.st.cfg.look.glass == smooth_core::config::Glass::Solid;
+                            let _ = w.rescale(&self.st, m, self.motion, solid);
+                        }
+                    }
+                }
+            }
+            Grab::Slide(s, ..) => self.slide_end(&s),
+            Grab::Press { win, place, label, button: b, .. } if win == h && b == button => {
+                let (hit, spot_opt) = {
+                    let Some(w) = &mut self.settings else { return };
+                    let (x, y) = w.local_point(sx, sy);
+                    let st = &self.st;
+                    let motion = self.motion;
+                    let _ = w.with(st, motion, |cx, s| s.page.press(cx, place, None));
+                    let hit = w.hit(x, y);
+                    let spot_opt = w.spot(place).map(|(s, r)| (s.clone(), r));
+                    (hit, spot_opt)
+                };
+                let Some((spot, from)) = spot_opt else { return };
+                if hit != Some(place) || spot.label != label {
+                    return;
+                }
+                let mid = util::monitor_at(sx, sy);
+                let (mon, mx, my) = self.screen(mid).map(|s| (s.m.id, s.desktop_point(sx, sy).0, s.desktop_point(sx, sy).1)).unwrap_or((self.st.main, sx as f32, sy as f32));
+                let at = At { monitor: mon, slot: Slot::Sheet, from, x: mx, y: my };
+                if button == Button::Left {
+                    self.act(spot.act, at);
+                }
+            }
+            Grab::Press { win, place, .. } if win == h => {
+                let st = &self.st;
+                let motion = self.motion;
+                if let Some(w) = &mut self.settings {
+                    let _ = w.with(st, motion, |cx, s| s.page.press(cx, place, None));
+                }
+            }
+            _ => {}
+        }
+    }
+    fn place_caret_in_settings(&mut self, f: Field, x: f32, select: bool) {
+        let Some((left, size)) = self.settings.as_ref().and_then(|w| w.surface.page.edit(f).map(|(r, q)| (r.x, q))) else { return };
+        let sh = self.gfx.shared.clone();
+        let Some(t) = self.st.drafts.get_mut(&f) else { return };
+        let shown = if f == Field::WifiPassword { "•".repeat(t.len()) } else { t.text.clone() };
+        t.place(sh.char_at(&shown, size, 400, x - left), select);
+        self.dirty |= topic::EDIT;
     }
 
     fn slide(&mut self, s: &Slide, r: Rect, thick: bool, x: f32) {
@@ -592,11 +753,32 @@ impl App {
     fn drag_island(&mut self, n: usize, i: Island, x: f32) {
         self.shown.held = Some((i, x));
         self.dirty |= topic::VIEW;
-        // The first island to the right of the pointer comes after it.
-        let next = self.screens[n].bar.iter().filter(|b| b.0 != i && b.1.rect.cx() > x).min_by(|a, b| a.1.rect.x.total_cmp(&b.1.rect.x)).map(|b| b.0);
+        if i == Island::Pill {
+            return;
+        }
+        let pill_cx = self.screens[n].island(Island::Pill).map_or(self.screens[n].ctx.w / 2.0, |r| r.cx());
         let mut order = self.st.cfg.bar.order.clone();
         order.retain(|o| *o != i);
-        let at = next.and_then(|k| order.iter().position(|o| *o == k)).unwrap_or(order.len());
+        let pill_idx = order.iter().position(|o| *o == Island::Pill).unwrap_or(0);
+        let at = if x < pill_cx {
+            let left = &order[..pill_idx];
+            self.screens[n]
+                .bar
+                .iter()
+                .filter(|b| b.0 != i && b.0 != Island::Pill && left.contains(&b.0) && b.1.rect.cx() > x)
+                .min_by(|a, b| a.1.rect.x.total_cmp(&b.1.rect.x))
+                .and_then(|b| left.iter().position(|o| *o == b.0))
+                .unwrap_or(pill_idx)
+        } else {
+            let right = &order[pill_idx + 1..];
+            self.screens[n]
+                .bar
+                .iter()
+                .filter(|b| b.0 != i && b.0 != Island::Pill && right.contains(&b.0) && b.1.rect.cx() > x)
+                .min_by(|a, b| a.1.rect.x.total_cmp(&b.1.rect.x))
+                .and_then(|b| right.iter().position(|o| *o == b.0).map(|k| pill_idx + 1 + k))
+                .unwrap_or(order.len())
+        };
         order.insert(at, i);
         if order != self.st.cfg.bar.order {
             self.set(|c| c.bar.order = order);
@@ -604,6 +786,14 @@ impl App {
     }
 
     fn wheel(&mut self, h: isize, delta: i32, sx: i32, sy: i32) {
+        if self.is_settings(h) {
+            let Some(w) = &mut self.settings else { return };
+            let page = w.page;
+            let st = &self.st;
+            let motion = self.motion;
+            let _ = w.with(st, motion, |cx, s| s.page.scroll(cx, &What::Settings(page), -delta as f32 / 120.0 * NOTCH));
+            return;
+        }
         let Some(n) = self.index(h) else { return };
         let (x, y) = self.screens[n].desktop_point(sx, sy);
         let Some((slot, _)) = self.screens[n].hit(&self.st, x, y) else { return };
@@ -663,6 +853,8 @@ impl App {
         }
         if let Some((n, _)) = self.front() {
             win::cancel_ime(self.screens[n].input);
+        } else if let Some(w) = &self.settings {
+            win::cancel_ime(w.hwnd);
         }
     }
     pub fn set_field(&mut self, f: Option<Field>) {
@@ -725,6 +917,33 @@ impl App {
         if self.shown.menu.is_some() {
             return;
         }
+        if self.settings.as_ref().is_some_and(|w| wins::foreground() == w.hwnd) {
+            if let Some(f) = self.st.field {
+                self.show_focus(None);
+                match ime {
+                    win::Ime::Preedit(s, cursor) => {
+                        self.st.drafts.entry(f).or_default().set_preedit(&s, cursor);
+                        self.dirty |= topic::EDIT;
+                    }
+                    win::Ime::Commit(s) => {
+                        let changed = !s.is_empty();
+                        self.st.drafts.entry(f).or_default().commit_preedit(&s);
+                        self.dirty |= topic::EDIT;
+                        if changed {
+                            self.edited(f);
+                        }
+                    }
+                    win::Ime::End => {
+                        if let Some(t) = self.st.drafts.get_mut(&f) {
+                            if t.preedit.take().is_some() {
+                                self.dirty |= topic::EDIT;
+                            }
+                        }
+                    }
+                }
+            }
+            return;
+        }
         if self.st.field.is_none() {
             self.set_field(self.home_field());
         }
@@ -757,6 +976,15 @@ impl App {
             return;
         }
         if self.shown.menu.is_some() {
+            return;
+        }
+        if self.settings.as_ref().is_some_and(|w| wins::foreground() == w.hwnd) {
+            if let Some(f) = self.st.field {
+                self.show_focus(None);
+                self.st.drafts.entry(f).or_default().insert(c.encode_utf8(&mut [0; 4]));
+                self.dirty |= topic::EDIT;
+                self.edited(f);
+            }
             return;
         }
         if self.st.field.is_none() {
@@ -792,6 +1020,30 @@ impl App {
             return;
         }
         let (ctrl, shift) = (win::held(VK_CONTROL), win::held(VK_SHIFT));
+        if self.settings.as_ref().is_some_and(|w| wins::foreground() == w.hwnd) {
+            match k {
+                VK_ESCAPE => {
+                    if self.st.field.is_some() {
+                        self.set_field(None);
+                    } else {
+                        self.close_settings();
+                    }
+                }
+                VK_RETURN => {
+                    if let Some(f) = self.st.field {
+                        self.submit(f);
+                    }
+                }
+                _ => {
+                    if let Some(f) = self.st.field {
+                        if self.edit_key(f, k, ctrl, shift) {
+                            self.edited(f);
+                        }
+                    }
+                }
+            }
+            return;
+        }
         if self.shown.panel.is_none() && self.shown.menu.is_none() {
             return;
         }
@@ -1017,6 +1269,11 @@ impl App {
                     let r = crate::surface::px(r, s.scale);
                     win::caret(s.input, r.x as i32 - s.input_bounds.0, r.y as i32 - s.input_bounds.1, r.h as i32);
                 }
+            } else if let Some(w) = &self.settings {
+                if let Some(r) = w.surface.page.caret() {
+                    let r = crate::surface::px(r, w.scale);
+                    win::caret(w.hwnd, r.x as i32, r.y as i32, r.h as i32);
+                }
             }
         }
     }
@@ -1043,6 +1300,40 @@ impl App {
         match k {
             Key::Win => toggle(self, What::Start, true),
             Key::Search => toggle(self, What::Start, false),
+            Key::StartMenu => {
+                if self.shown.menu.as_ref().is_some_and(|p| p.what == What::Menu(Menu::Start)) {
+                    self.close_menu();
+                    return;
+                }
+                if self.shown.panel.is_some() {
+                    self.close(false);
+                }
+                let monitor = self.here();
+                let (x, y) = self
+                    .screen(monitor)
+                    .map(|s| {
+                        let edge_y = if self.st.cfg.bar.edge == smooth_core::config::Edge::Bottom {
+                            s.ctx.h - 1.0
+                        } else {
+                            1.0
+                        };
+                        let at = s
+                            .surface(Slot::Bar(Island::Apps))
+                            .and_then(|bar| {
+                                bar.page
+                                    .out
+                                    .spots
+                                    .iter()
+                                    .find(|b| matches!(&b.act, Act::Toggle(What::Start)))
+                                    .map(|b| b.r.offset(bar.rect.x, bar.rect.y))
+                                    .or(Some(bar.rect))
+                            })
+                            .or_else(|| s.island(Island::Pill));
+                        at.map_or((s.ctx.w / 2.0, edge_y), |r| (r.cx(), edge_y))
+                    })
+                    .unwrap_or((0.0, 0.0));
+                self.open_menu(What::Menu(Menu::Start), monitor, x, y);
+            }
             Key::Clips => toggle(self, What::Clips, false),
             Key::Sound => toggle(self, What::Quick(Quick::Sound), false),
             Key::Quick => toggle(self, What::Quick(Quick::Main), false),
@@ -1088,6 +1379,10 @@ impl App {
                 self.choose(if back { -1 } else { 1 });
             }
             Key::Native(k, shift) => self.native(VIRTUAL_KEY(k), shift),
+            Key::LayoutHint => {
+                self.refresh_layout();
+                self.after(Tick::Layout, 40);
+            }
             Key::SwitchKey(k) => self.switch_key(VIRTUAL_KEY(k)),
             Key::SwitchDone => {
                 let to = self.st.switch.get(self.st.selected).copied();

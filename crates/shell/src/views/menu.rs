@@ -87,11 +87,7 @@ fn items(st: &State, monitor: isize, m: &Menu) -> Vec<Option<Item>> {
             vec![i(g::WINDOW, tr("Open"), Act::Url(path.clone())), i(g::FOLDER, tr("Show in folder"), Act::Reveal(path.clone())), i(g::COPY, tr("Copy the path"), Act::Copy(path.clone()))]
         }
         Menu::Bar => {
-            let mut v = vec![];
-            if st.update.newer().is_some() {
-                v = vec![i(g::DOWNLOAD, tr("Update Smooth"), Act::Open(What::Update)), None];
-            }
-            v.extend([
+            vec![
                 i(g::SETTINGS, tr("Settings"), Act::Open(What::Settings(Page::General))),
                 i(g::APPS, tr("What is on the bar"), Act::Open(What::Settings(Page::Bar))),
                 None,
@@ -99,8 +95,7 @@ fn items(st: &State, monitor: isize, m: &Menu) -> Vec<Option<Item>> {
                 i(g::RESTART, tr("Restart Explorer"), Act::RestartExplorer),
                 None,
                 i(g::CLOSE, tr("Quit"), Act::Quit),
-            ]);
-            v
+            ]
         }
         Menu::Language => {
             let now = st.cfg.general.language.as_str();
@@ -113,6 +108,24 @@ fn items(st: &State, monitor: isize, m: &Menu) -> Vec<Option<Item>> {
             v.extend(smooth_core::i18n::locales().iter().map(|l| line(l.code, l.name())));
             v
         }
+        Menu::Start => vec![
+            i(g::APPS, tr("Installed apps"), Act::Url("ms-settings:appsfeatures".into())),
+            i(g::CPU, tr("Device Manager"), Act::Url("devmgmt.msc".into())),
+            i(g::DISK, tr("Disk Management"), Act::Url("diskmgmt.msc".into())),
+            i(g::TEXT, tr("Event Viewer"), Act::Url("eventvwr.msc".into())),
+            None,
+            i(g::TERMINAL, tr("Terminal"), Act::Terminal),
+            i(g::SPEED, tr("Task Manager"), Act::Url("taskmgr.exe".into())),
+            i(g::FOLDER, tr("File Explorer"), Act::Url("explorer.exe".into())),
+            i(g::SETTINGS, tr("Windows settings"), Act::Url("ms-settings:".into())),
+            i(g::REPAIR, tr("Control Panel"), Act::Url("control.exe".into())),
+            None,
+            i(g::LOCK, tr("Lock"), Act::Session(Session::Lock)),
+            i(g::MOON, tr("Sleep"), Act::Session(Session::Sleep)),
+            i(g::SIGN_OUT, tr("Sign out"), Act::Session(Session::SignOut)),
+            i(g::RESTART, tr("Restart"), Act::Session(Session::Restart)),
+            i(g::POWER, tr("Shut down"), Act::Session(Session::ShutDown)),
+        ],
         Menu::Power => vec![
             i(g::LOCK, tr("Lock"), Act::Session(Session::Lock)),
             i(g::MOON, tr("Sleep"), Act::Session(Session::Sleep)),
@@ -189,5 +202,26 @@ pub fn draw(ui: &mut Ui, m: &Menu) {
         }
         q.cut_left(12.0);
         ui.text(&i.label, q, 13.0, 400, col);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn start_menu_has_system_tools_and_power() {
+        let look = smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None };
+        let st = State::new(Default::default(), look);
+        let acts: Vec<Act> = items(&st, 0, &Menu::Start).into_iter().flatten().map(|i| i.act).collect();
+        assert!(acts.iter().any(|a| matches!(a, Act::Terminal)));
+        for target in ["ms-settings:appsfeatures", "devmgmt.msc", "diskmgmt.msc", "eventvwr.msc", "taskmgr.exe", "explorer.exe", "ms-settings:", "control.exe"] {
+            assert!(acts.iter().any(|a| matches!(a, Act::Url(u) if u == target)), "missing {target}");
+        }
+        for s in [Session::Lock, Session::Sleep, Session::SignOut, Session::Restart, Session::ShutDown] {
+            assert!(acts.iter().any(|a| matches!(a, Act::Session(x) if *x == s)), "missing {s:?}");
+        }
+        let power: Vec<Act> = items(&st, 0, &Menu::Power).into_iter().flatten().map(|i| i.act).collect();
+        assert!(power.iter().all(|a| matches!(a, Act::Session(_))));
+        assert_eq!(power.len(), 5);
     }
 }

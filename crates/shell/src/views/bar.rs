@@ -118,7 +118,6 @@ fn whole(st: &State, i: Island) -> Option<(String, Act)> {
                     match &t.to {
                         To::Sender => Act::NoteOpen(t.note.id),
                         To::Thread(id) => Act::Agent(id.clone()),
-                        To::Update => Act::Open(What::Update),
                     },
                 )
             }
@@ -288,6 +287,12 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
                     f.text(sky_glyph(w.sky, w.day), 14.0, 400, c.text);
                     f.gap(5.0);
                     f.text(&degrees(st, w.temp), 13.0, 600, c.text);
+                });
+            }
+            if st.cfg.bar.keyboard_layout && !st.layout.is_empty() {
+                chunk(f, tr("Keyboard layout"), st.layout.clone(), Act::SwitchLayout, &mut |f| {
+                    let w = f.sh.measure(&st.layout, 12.5, 600, None).0.max(f.sh.measure("RU", 12.5, 600, None).0).ceil() + 1.0;
+                    f.add(w, |ui, r| ui.center(&st.layout, r, 12.5, 600, c.text));
                 });
             }
             let now = format!("{}, {}", if st.net.name.is_empty() { tr("Not connected") } else { &st.net.name }, percent(st.sound.volume));
@@ -462,9 +467,11 @@ fn apps(f: &mut Flow, st: &State, ctx: Ctx) {
     f.gap(5.0);
     f.add(SLOT, |ui, r| {
         let a = r.center(36.0, 32.0);
+        let hit = rect(r.x - 4.0, 2.0, r.w + 4.0, r.h - 4.0);
         ui.out.sprites.push(Sprite { key: START.into(), r: a.center(icon, icon), draw: Drawn::Mark, magnify: true });
-        let s = ui.spot(a, tr("Start"), 11.0, Act::Toggle(What::Start));
-        s.alt = Act::Open(What::Menu(Menu::Power));
+        let s = ui.spot(hit, tr("Start"), 11.0, Act::Toggle(What::Start));
+        s.alt = Act::Open(What::Menu(Menu::Start));
+        s.tip = Some(tr("Start").into());
         s.pic = Some(START.into());
     });
     let tasks = st.tasks_on(ctx.monitor);
@@ -600,7 +607,7 @@ fn pill(f: &mut Flow, st: &State) {
             });
             f.gap(10.0);
             let w = f.sh.measure(&t.title, 13.0, 600, None).0.max(f.sh.measure(&t.artist, 11.5, 400, None).0).ceil() + 2.0;
-            let shown = w.clamp(60.0, 210.0);
+            let shown = w.clamp(110.0, 180.0);
             f.add(shown, |ui, r| {
                 let full = ui.p.measure(&t.title, 13.0, 600);
                 let (title, artist) = if t.artist.is_empty() { (r, None) } else { (rect(r.x, 6.0, r.w, 18.0), Some(rect(r.x, 23.0, r.w, 16.0))) };
@@ -614,9 +621,33 @@ fn pill(f: &mut Flow, st: &State) {
                     ui.text(&t.artist, a, 11.5, 400, c.dim);
                 }
             });
+            use smooth_platform::media::Cmd;
+            f.gap(10.0);
+            f.add(26.0, |ui, r| {
+                let b = r.center(26.0, 26.0);
+                ui.p.icon(g::PREV, b, 11.5, if t.can_prev { c.dim } else { c.faint });
+                if t.can_prev {
+                    ui.spot(b, tr("Previous"), 13.0, Act::Media(Cmd::Prev)).alt = Act::Open(What::Menu(Menu::Bar));
+                }
+            });
+            f.gap(2.0);
+            f.add(28.0, |ui, r| {
+                let b = r.center(28.0, 28.0);
+                ui.p.fill(b, 14.0, c.track);
+                ui.p.icon(if t.playing { g::PAUSE } else { g::PLAY }, b, 12.0, c.text);
+                ui.spot(b, if t.playing { tr("Pause") } else { tr("Play") }, 14.0, Act::Media(Cmd::Toggle)).alt = Act::Open(What::Menu(Menu::Bar));
+            });
+            f.gap(2.0);
+            f.add(26.0, |ui, r| {
+                let b = r.center(26.0, 26.0);
+                ui.p.icon(g::NEXT, b, 11.5, if t.can_next { c.dim } else { c.faint });
+                if t.can_next {
+                    ui.spot(b, tr("Next"), 13.0, Act::Media(Cmd::Next)).alt = Act::Open(What::Menu(Menu::Bar));
+                }
+            });
+            f.gap(10.0);
+            f.add(24.0, |ui, r| ui.out.wave = Some((r.center(24.0, 20.0), music_color(st))));
             f.gap(14.0);
-            f.add(26.0, |ui, r| ui.out.wave = Some((r.center(26.0, 20.0), music_color(st))));
-            f.gap(16.0);
         }
         Pill::Timer => {
             let Some(t) = &st.timer else { return };
@@ -784,5 +815,47 @@ mod tests {
         assert_eq!(super::spaced("482913"), "482 913");
         assert_eq!(super::spaced("1234"), "1234");
         assert_eq!(super::spaced("AB-12-CD"), "AB-12-CD");
+    }
+
+    #[test]
+    fn status_layout_indicator_toggles_cleanly() {
+        use super::*;
+        let sh = smooth_compose::Gfx::fonts().unwrap();
+        let look = smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None };
+        let ctx = Ctx { apps: 0, monitor: 0, w: 1920.0, h: 1080.0 };
+        let mut st = State::new(Default::default(), look);
+        st.layout = "RU".into();
+        let with = size(&st, &sh, ctx, Island::Status).0;
+        st.cfg.bar.keyboard_layout = false;
+        let without = size(&st, &sh, ctx, Island::Status).0;
+        assert!(with > without, "expected {with} > {without}");
+    }
+
+    #[test]
+    fn pill_media_width_reflects_transport_controls() {
+        use super::*;
+        let sh = smooth_compose::Gfx::fonts().unwrap();
+        let look = smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None };
+        let ctx = Ctx { apps: 0, monitor: 0, w: 1920.0, h: 1080.0 };
+        let mut st = State::new(Default::default(), look);
+        let track = |can_prev, can_next| smooth_platform::media::Track {
+            title: "Song".into(),
+            artist: "Artist".into(),
+            app: "Player".into(),
+            playing: true,
+            position: 10.0,
+            duration: 180.0,
+            at: std::time::Instant::now(),
+            can_seek: true,
+            can_prev,
+            can_next,
+            sources: 1,
+            cover: None,
+        };
+        st.track = Some(track(false, false));
+        let disabled = size(&st, &sh, ctx, Island::Pill).0;
+        st.track = Some(track(true, true));
+        let enabled = size(&st, &sh, ctx, Island::Pill).0;
+        assert_eq!(enabled, disabled, "expected fixed transport slot width during track changes");
     }
 }

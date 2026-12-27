@@ -67,6 +67,8 @@ pub enum Ev {
     Drop(isize, Vec<String>, Option<String>),
     /// A screen reader or another tool wants something from the place with this number.
     Ask(isize, usize, crate::uia::Ask),
+    /// The user asked to close a standalone window (e.g. via Alt+F4 or taskbar close).
+    WindowClose(isize),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -285,18 +287,110 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
 
 pub const CLASS: PCWSTR = w!("SmoothShell");
 const HOST: PCWSTR = w!("SmoothShellHost");
+const SETTINGS: PCWSTR = w!("SmoothSettings");
+
+unsafe extern "system" fn settings_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+    unsafe {
+        let me = id(h);
+        match m {
+            WM_CLOSE => {
+                push(Ev::WindowClose(me));
+                return LRESULT(0);
+            }
+            WM_MOUSEACTIVATE | WM_SYSCOMMAND | WM_SYSKEYDOWN => return DefWindowProcW(h, m, w, l),
+            WM_DPICHANGED => {
+                push(Ev::Display);
+                return DefWindowProcW(h, m, w, l);
+            }
+            _ => proc(h, m, w, l),
+        }
+    }
+}
 
 pub fn register() -> Result<()> {
     unsafe {
         let hi = GetModuleHandleW(None)?;
         IDS.set([RegisterWindowMessageW(w!("SHELLHOOK")), RegisterWindowMessageW(w!("TaskbarCreated")), call_message()]);
-        for name in [CLASS, HOST] {
-            let wc = WNDCLASSW { style: CS_DBLCLKS, lpfnWndProc: Some(proc), hInstance: hi.into(), lpszClassName: name, hCursor: LoadCursorW(None, IDC_ARROW)?, ..Default::default() };
+        for (name, wp) in [(CLASS, proc as _), (HOST, proc as _), (SETTINGS, settings_proc as _)] {
+            let wc = WNDCLASSW { style: CS_DBLCLKS, lpfnWndProc: Some(wp), hInstance: hi.into(), lpszClassName: name, hCursor: LoadCursorW(None, IDC_ARROW)?, ..Default::default() };
             if RegisterClassW(&wc) == 0 {
                 return Err(Error::from_thread());
             }
         }
         Ok(())
+    }
+}
+
+pub fn settings_window(x: i32, y: i32, w: i32, h: i32, title: &str, dark: bool) -> Result<isize> {
+    unsafe {
+        let hi = GetModuleHandleW(None)?;
+        let win = CreateWindowExW(
+            WS_EX_NOREDIRECTIONBITMAP | WS_EX_APPWINDOW,
+            SETTINGS,
+            &HSTRING::from(title),
+            WS_POPUP | WS_SYSMENU | WS_MINIMIZEBOX,
+            x,
+            y,
+            w,
+            h,
+            None,
+            None,
+            Some(hi.into()),
+            None,
+        )?;
+        use windows::Win32::Graphics::Dwm::*;
+        let on = BOOL(1);
+        let _ = DwmSetWindowAttribute(win, DWMWA_USE_HOSTBACKDROPBRUSH, &on as *const _ as _, 4);
+        let round: u32 = 2; // DWMWCP_ROUND
+        let _ = DwmSetWindowAttribute(win, DWMWA_WINDOW_CORNER_PREFERENCE, &round as *const _ as _, 4);
+        let dark_val = BOOL(if dark { 1 } else { 0 });
+        let _ = DwmSetWindowAttribute(win, DWMWA_USE_IMMERSIVE_DARK_MODE, &dark_val as *const _ as _, 4);
+        let _ = ShowWindow(win, SW_SHOWNORMAL);
+        let _ = SetForegroundWindow(win);
+        Ok(id(win))
+    }
+}
+pub fn set_dark(h: isize, dark: bool) {
+    unsafe {
+        use windows::Win32::Graphics::Dwm::*;
+        let v = BOOL(if dark { 1 } else { 0 });
+        let _ = DwmSetWindowAttribute(hwnd(h), DWMWA_USE_IMMERSIVE_DARK_MODE, &v as *const _ as _, 4);
+    }
+}
+pub fn set_title(h: isize, title: &str) {
+    unsafe {
+        let _ = SetWindowTextW(hwnd(h), &HSTRING::from(title));
+    }
+}
+pub fn minimize(h: isize) {
+    unsafe {
+        let _ = ShowWindow(hwnd(h), SW_MINIMIZE);
+    }
+}
+pub fn activate_window(h: isize) {
+    unsafe {
+        let w = hwnd(h);
+        if IsIconic(w).as_bool() {
+            let _ = ShowWindow(w, SW_RESTORE);
+        }
+        smooth_platform::util::foreground(w);
+    }
+}
+pub fn window_origin(h: isize) -> (i32, i32) {
+    let mut r = RECT::default();
+    unsafe {
+        let _ = GetWindowRect(hwnd(h), &mut r);
+    }
+    (r.left, r.top)
+}
+pub fn move_window(h: isize, x: i32, y: i32) {
+    unsafe {
+        let _ = SetWindowPos(hwnd(h), None, x, y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+    }
+}
+pub fn resize_window(h: isize, x: i32, y: i32, w: i32, h_px: i32) {
+    unsafe {
+        let _ = SetWindowPos(hwnd(h), None, x, y, w, h_px, SWP_NOZORDER | SWP_NOACTIVATE);
     }
 }
 
@@ -482,10 +576,6 @@ pub fn cancel_ime(h: isize) {
     }
 }
 
-/// Whether an instance is running and has come far enough to be spoken to.
-pub fn there() -> bool {
-    unsafe { FindWindowW(HOST, &home()).is_ok() }
-}
 /// Send a request to the instance that is already running.
 pub fn call(c: Call) -> Option<u32> {
     unsafe {
