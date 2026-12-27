@@ -201,6 +201,53 @@ pub fn pid(h: HWND) -> u32 {
 pub fn exists(h: isize) -> bool {
     unsafe { IsWindow(Some(hwnd(h))).as_bool() }
 }
+pub fn is_minimized(h: isize) -> bool {
+    h != 0 && unsafe { IsIconic(hwnd(h)).as_bool() }
+}
+/// Visible bounds of a non-minimized window in desktop pixels (without invisible resize borders).
+pub fn window_rect(h: isize) -> Option<Rect> {
+    if h == 0 {
+        return None;
+    }
+    unsafe {
+        let w = hwnd(h);
+        if !IsWindowVisible(w).as_bool() || IsIconic(w).as_bool() {
+            return None;
+        }
+        let mut r = RECT::default();
+        if DwmGetWindowAttribute(w, DWMWA_EXTENDED_FRAME_BOUNDS, &mut r as *mut _ as _, size_of::<RECT>() as u32).is_err() {
+            GetWindowRect(w, &mut r).ok()?;
+        }
+        let out = from(r);
+        (out.w > 0.0 && out.h > 0.0).then_some(out)
+    }
+}
+/// Where a minimized window will land when restored, in desktop pixels.
+pub fn restored_rect(h: isize) -> Option<Rect> {
+    if h == 0 {
+        return None;
+    }
+    unsafe {
+        let w = hwnd(h);
+        let mut p = WINDOWPLACEMENT { length: size_of::<WINDOWPLACEMENT>() as u32, ..Default::default() };
+        GetWindowPlacement(w, &mut p).ok()?;
+        if p.flags.contains(WPF_RESTORETOMAXIMIZED) {
+            let m = MonitorFromWindow(w, MONITOR_DEFAULTTONEAREST);
+            let mut mi = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+            return GetMonitorInfoW(m, &mut mi).as_bool().then(|| from(mi.rcWork));
+        }
+        let rc = p.rcNormalPosition;
+        let m = MonitorFromRect(&rc, MONITOR_DEFAULTTONEAREST);
+        let mut mi = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+        let (dx, dy) = if GetMonitorInfoW(m, &mut mi).as_bool() {
+            (mi.rcWork.left - mi.rcMonitor.left, mi.rcWork.top - mi.rcMonitor.top)
+        } else {
+            (0, 0)
+        };
+        let out = rect((rc.left + dx) as f32, (rc.top + dy) as f32, (rc.right - rc.left) as f32, (rc.bottom - rc.top) as f32);
+        (out.w > 0.0 && out.h > 0.0).then_some(out)
+    }
+}
 pub fn activate(h: isize) {
     unsafe {
         let w = hwnd(h);
@@ -525,8 +572,12 @@ pub fn hide_bubble(h: isize) {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Change {
-    /// Something appeared, disappeared, moved between desktops, was dropped somewhere or minimised.
+    /// Something appeared, disappeared, moved between desktops or was dropped somewhere.
     List,
+    /// A window started minimizing.
+    Minimized(isize),
+    /// A window finished restoring.
+    Restored(isize),
     /// Another process took the foreground.
     Foreground,
     /// The window in front moved or changed size; only with `FOLLOW`.
@@ -562,6 +613,8 @@ pub fn watch(post: Post<Change>) {
             }
             // It may be on another screen now, which changes the list.
             EVENT_SYSTEM_MOVESIZEEND => Change::List,
+            EVENT_SYSTEM_MINIMIZESTART => Change::Minimized(id(h)),
+            EVENT_SYSTEM_MINIMIZEEND => Change::Restored(id(h)),
             EVENT_OBJECT_LOCATIONCHANGE => {
                 let now = Instant::now();
                 if unsafe { GetAncestor(h, GA_ROOT) } != h || MOVED.get().is_some_and(|t| now - t < MOVES) {

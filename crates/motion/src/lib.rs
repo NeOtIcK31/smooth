@@ -245,6 +245,24 @@ impl Motion {
     pub fn feedback(&self) -> Option<Spring> {
         self.spring(32.0, 1.0)
     }
+    /// Minimizing a window into its bar icon.
+    pub fn win_minimize(&self) -> Option<Spring> {
+        self.spring(18.0, 0.88)
+    }
+    /// Restoring a window from its bar icon with a subtle spring.
+    pub fn win_restore(&self) -> Option<Spring> {
+        self.spring(19.0, 0.76)
+    }
+    pub fn win_minimize_time(&self) -> Duration {
+        self.time(290.0)
+    }
+    pub fn win_restore_time(&self) -> Duration {
+        self.time(320.0)
+    }
+    /// When the real window is activated during restore, as the flight nears completion.
+    pub fn win_restore_reveal(&self) -> Duration {
+        self.time(215.0)
+    }
 }
 
 #[cfg(test)]
@@ -322,5 +340,22 @@ mod tests {
         assert_eq!(m.panel().unwrap().overshoot(), 0.0);
         assert_eq!(m.emerge(1.0).unwrap().overshoot(), 0.0);
         assert!(m.hop().is_zero());
+    }
+
+    #[test]
+    fn window_flight_tokens_respect_calm_and_reduced() {
+        let springy = Motion::default();
+        assert!(springy.win_restore().unwrap().overshoot() > 0.0);
+        assert!(springy.win_minimize().unwrap().overshoot() >= 0.0);
+        assert!(springy.win_restore_reveal() < springy.win_restore_time());
+
+        let calm = Motion { style: Style::Calm, ..Default::default() };
+        assert_eq!(calm.win_minimize().unwrap().overshoot(), 0.0);
+        assert_eq!(calm.win_restore().unwrap().overshoot(), 0.0);
+
+        let reduced = Motion { reduced: true, ..Default::default() };
+        assert!(reduced.win_minimize().is_none() && reduced.win_restore().is_none());
+        assert!(reduced.win_minimize_time().is_zero() && reduced.win_restore_time().is_zero());
+        assert!(reduced.win_restore_reveal().is_zero());
     }
 }

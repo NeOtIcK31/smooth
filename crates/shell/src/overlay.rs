@@ -315,6 +315,29 @@ impl Overlay {
         self.strip_at = None;
     }
 
+    /// Where the icon for `app_id` sits on this screen's bar, in physical pixels relative to `self.m`.
+    pub fn app_icon_rect(&self, app_id: Option<&str>) -> Option<Rect> {
+        let k = self.scale;
+        if let Some(s) = self.surface(Slot::Bar(Island::Apps)) {
+            if let Some(want) = app_id {
+                if let Some(spot) = s.page.out.spots.iter().find(|sp| matches!(&sp.act, Act::App(id) if id == want)) {
+                    return Some(px(spot.r.offset(s.rect.x, s.rect.y), k));
+                }
+            }
+            return Some(px(s.rect.center(36.0, 36.0), k));
+        }
+        self.island(Island::Pill).map(|r| px(r.center(36.0, 36.0), k))
+    }
+    /// Launch a GPU-composited spring flight of `hwnd` between `window_desktop` and its bar icon.
+    pub fn fly_window(&mut self, hwnd: isize, window_desktop: Rect, app_id: Option<&str>, minimize: bool, motion: Motion) -> Option<Instant> {
+        let spring = if minimize { motion.win_minimize() } else { motion.win_restore() }?;
+        let duration = if minimize { motion.win_minimize_time() } else { motion.win_restore_time() };
+        let icon = self.app_icon_rect(app_id)?;
+        let window_local = window_desktop.offset(-self.m.x as f32, -self.m.y as f32);
+        win::visible(self.show, true);
+        win::raise(self.show);
+        self.thumbs.fly(hwnd, window_local, icon, minimize, spring, duration, motion.win_restore_reveal())
+    }
     /// Bring everything on this screen in line with the state.
     pub fn refresh(&mut self, st: &State, motion: Motion, shown: &Shown, dirty: u32) -> Result<()> {
         let sh = self.gfx.shared.clone();
@@ -913,6 +936,7 @@ impl Overlay {
             self.thumbs.show(&list, 9.0 * self.scale);
         }
         soon(self.thumbs_at);
+        soon(self.thumbs.tick(now));
         let panels = &self.panels;
         self.fading_drags.retain(|(v, t)| {
             if now >= *t {
@@ -921,7 +945,7 @@ impl Overlay {
             now < *t
         });
         soon(self.fading_drags.iter().map(|f| f.1).min());
-        if self.hide_at.is_some_and(|t| now >= t) {
+        if self.hide_at.is_some_and(|t| now >= t) && !self.thumbs.has_flights() {
             self.hide_at = None;
             win::visible(self.show, false);
         }

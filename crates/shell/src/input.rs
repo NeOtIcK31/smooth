@@ -1391,7 +1391,8 @@ impl App {
                 let to = self.st.switch.get(self.st.selected).copied();
                 self.end_switch(to.is_none());
                 if let Some(h) = to {
-                    wins::activate(h);
+                    let owner = self.st.owner.get(&h).cloned();
+                    self.restore_window(h, owner.as_deref());
                 }
             }
         }

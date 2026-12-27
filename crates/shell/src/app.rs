@@ -44,6 +44,8 @@ pub enum Tick {
     /// Something the pill shows has run out.
     Pill,
     Windows,
+    /// Activate a window once its restore flight nears completion.
+    Restore,
     /// Is anything covering a screen?
     Look,
     Cover,
@@ -230,6 +232,9 @@ pub struct App {
     pins_were: Vec<String>,
     pub layout_hkl: isize,
     pub layout_retry: Option<isize>,
+    win_rects: HashMap<isize, Rect>,
+    recent_flights: HashMap<isize, Instant>,
+    pending_restores: Vec<(isize, Instant)>,
     quit: bool,
 }
 
@@ -331,6 +336,9 @@ impl App {
             pins_were: vec![],
             layout_hkl,
             layout_retry: None,
+            win_rects: HashMap::new(),
+            recent_flights: HashMap::new(),
+            pending_restores: vec![],
             quit: false,
         };
         a.tidy();
@@ -640,6 +648,26 @@ impl App {
             Tick::Windows => {
                 self.windows();
                 self.look_around();
+            }
+            Tick::Restore => {
+                let now = Instant::now();
+                let mut due = vec![];
+                let mut i = 0;
+                while i < self.pending_restores.len() {
+                    if now >= self.pending_restores[i].1 {
+                        due.push(self.pending_restores.remove(i).0);
+                    } else {
+                        i += 1;
+                    }
+                }
+                for h in due {
+                    if wins::exists(h) {
+                        wins::activate(h);
+                    }
+                }
+                if let Some(next) = self.pending_restores.iter().map(|p| p.1).min() {
+                    self.at(Tick::Restore, next);
+                }
             }
             Tick::Passing => {
                 if let Some(p) = self.passing.take() {
@@ -1051,6 +1079,25 @@ impl App {
             Msg::Notes(e) => self.notes(e),
             Msg::Tray(e) => self.tray(e),
             Msg::Windows(wins::Change::List) => self.after(Tick::Windows, 40),
+            Msg::Windows(wins::Change::Minimized(h)) => {
+                let now = Instant::now();
+                self.recent_flights.retain(|_, t| now.saturating_duration_since(*t) < Duration::from_millis(600));
+                if !self.recent_flights.contains_key(&h) && !self.motion.reduced {
+                    if let Some(r) = self.win_rects.get(&h).copied() {
+                        let owner = self.st.owner.get(&h).cloned();
+                        let mid = util::monitor_at(r.cx() as i32, r.cy() as i32);
+                        let motion = self.motion;
+                        if let Some(screen) = self.screens.iter_mut().find(|s| s.m.id == mid) {
+                            let _ = screen.fly_window(h, r, owner.as_deref(), true, motion);
+                        }
+                        if let Some(id) = owner {
+                            self.poke(&id, Poke::Dip);
+                        }
+                    }
+                }
+                self.after(Tick::Windows, 40);
+            }
+            Msg::Windows(wins::Change::Restored(_)) => self.after(Tick::Windows, 40),
             Msg::Windows(wins::Change::Foreground) => {
                 self.refresh_layout();
                 self.tray_foreground(false);
@@ -1499,6 +1546,14 @@ impl App {
             self.dirty |= topic::APPS;
         }
         st.attention.retain(|h| owner.contains_key(h));
+        self.win_rects.retain(|h, _| list.iter().any(|w| w.hwnd == *h));
+        for w in &list {
+            if !w.minimized {
+                if let Some(r) = wins::window_rect(w.hwnd) {
+                    self.win_rects.insert(w.hwnd, r);
+                }
+            }
+        }
         (st.wins, st.owner, st.tasks) = (list, owner, tasks);
         self.activated();
         // The last window of the app that is being looked at is gone, so there is nothing to look at.
@@ -2286,7 +2341,57 @@ impl App {
     pub fn quit(&mut self) {
         self.quit = true;
     }
+    /// Minimize a window with a Smooth spring flight into its bar icon.
+    pub fn minimize_window(&mut self, h: isize, app_id: Option<&str>) {
+        if !self.motion.reduced {
+            if let Some(r) = wins::window_rect(h).or_else(|| self.win_rects.get(&h).copied()) {
+                let mid = util::monitor_at(r.cx() as i32, r.cy() as i32);
+                let motion = self.motion;
+                if let Some(screen) = self.screens.iter_mut().find(|s| s.m.id == mid) {
+                    if screen.fly_window(h, r, app_id, true, motion).is_some() {
+                        self.recent_flights.insert(h, Instant::now());
+                    }
+                }
+            }
+        }
+        if let Some(id) = app_id {
+            self.poke(id, Poke::Dip);
+        }
+        wins::minimize(h);
+    }
+    /// Restore or activate a window with a Smooth spring flight from its bar icon when minimized.
+    pub fn restore_window(&mut self, h: isize, app_id: Option<&str>) {
+        if wins::is_minimized(h) && !self.motion.reduced {
+            if let Some(r) = wins::restored_rect(h).or_else(|| self.win_rects.get(&h).copied()) {
+                let mid = util::monitor_at(r.cx() as i32, r.cy() as i32);
+                let motion = self.motion;
+                let launched = self.screens.iter_mut().find(|s| s.m.id == mid).and_then(|s| s.fly_window(h, r, app_id, false, motion));
+                if launched.is_some() {
+                    let now = Instant::now();
+                    let due = now + motion.win_restore_reveal();
+                    self.recent_flights.insert(h, now);
+                    self.pending_restores.retain(|p| p.0 != h);
+                    self.pending_restores.push((h, due));
+                    self.at(Tick::Restore, due);
+                    if let Some(id) = app_id {
+                        self.poke(id, Poke::Hop(crate::surface::STEP));
+                    }
+                    return;
+                }
+            }
+        }
+        self.pending_restores.retain(|p| p.0 != h);
+        if let Some(id) = app_id {
+            self.poke(id, Poke::Hop(crate::surface::STEP));
+        }
+        wins::activate(h);
+    }
     fn leave(&mut self) {
+        for (h, _) in std::mem::take(&mut self.pending_restores) {
+            if wins::exists(h) {
+                wins::activate(h);
+            }
+        }
         self.screen_time();
         self.save();
         audio::stop_listening();

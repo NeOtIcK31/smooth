@@ -18,6 +18,39 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 fn note() -> PathBuf {
     data_dir().join("taskbar.txt")
 }
+fn anim_note() -> PathBuf {
+    data_dir().join("anim.txt")
+}
+fn parse_anim_note(s: &str) -> i32 {
+    s.trim().parse().unwrap_or(1)
+}
+/// Save the user's native minimize/restore animation setting and turn it off while Smooth animates
+/// windows toward its own bar icons.
+pub fn suppress_min_anim() {
+    let p = anim_note();
+    if !p.exists() {
+        let mut info = ANIMATIONINFO { cbSize: size_of::<ANIMATIONINFO>() as u32, iMinAnimate: 1 };
+        let ok = unsafe { SystemParametersInfoW(SPI_GETANIMATION, info.cbSize, Some(&mut info as *mut _ as _), SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0)) }.is_ok();
+        let saved = if ok { info.iMinAnimate } else { 1 };
+        if smooth_core::store::write_atomic(&p, saved.to_string().as_bytes()).is_err() {
+            return;
+        }
+    }
+    let mut off = ANIMATIONINFO { cbSize: size_of::<ANIMATIONINFO>() as u32, iMinAnimate: 0 };
+    unsafe {
+        let _ = SystemParametersInfoW(SPI_SETANIMATION, off.cbSize, Some(&mut off as *mut _ as _), SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0));
+    }
+}
+/// Restore the native Windows minimize/restore animation setting saved by `suppress_min_anim`.
+pub fn restore_min_anim() {
+    let p = anim_note();
+    let Ok(t) = std::fs::read_to_string(&p) else { return };
+    let mut info = ANIMATIONINFO { cbSize: size_of::<ANIMATIONINFO>() as u32, iMinAnimate: parse_anim_note(&t) };
+    unsafe {
+        let _ = SystemParametersInfoW(SPI_SETANIMATION, info.cbSize, Some(&mut info as *mut _ as _), SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0));
+    }
+    let _ = std::fs::remove_file(p);
+}
 
 /// Explorer's taskbars. The tray host of this app has the same class name and must not be touched.
 pub fn explorer_bars() -> Vec<HWND> {
@@ -140,6 +173,7 @@ pub fn hide() {
         cover();
         set_state(ABS_AUTOHIDE);
         cover();
+        suppress_min_anim();
     });
 }
 /// Hide what Explorer has shown again.
@@ -175,6 +209,7 @@ pub fn give_back(time: Duration) {
 }
 /// Put everything back. Safe to call at any time, from any process, but it waits for Explorer.
 pub fn restore() {
+    restore_min_anim();
     let Ok(t) = std::fs::read_to_string(note()) else { return };
     let bars = explorer_bars();
     if bars.is_empty() {
@@ -355,6 +390,12 @@ mod tests {
         assert!(work_area_needs_clear((0, 48, 1920, 1080), &m));
         assert!(work_area_needs_clear((0, 0, 1920, 1032), &m));
         assert!(!work_area_needs_clear((0, 0, 1920, 1080), &m));
+    }
+    #[test]
+    fn parse_anim_note_preserves_saved_value() {
+        assert_eq!(parse_anim_note("0"), 0);
+        assert_eq!(parse_anim_note("1\n"), 1);
+        assert_eq!(parse_anim_note("bad"), 1);
     }
     #[test]
     #[ignore = "opens a window of Windows for a moment"]

@@ -3,7 +3,6 @@ use crate::app::{App, Tick};
 use crate::jobs;
 use crate::overlay::{grows_from, panel_owner, Slot};
 use crate::state::*;
-use crate::surface::{Poke, STEP};
 use crate::views::topic;
 use smooth_core::edit::TextBox;
 use smooth_core::i18n::tr;
@@ -126,7 +125,8 @@ impl App {
             }
             Act::Window(h) => {
                 self.close(false);
-                wins::activate(h);
+                let owner = self.st.owner.get(&h).cloned();
+                self.restore_window(h, owner.as_deref());
             }
             Act::ShowDesktop => self.show_desktop(),
             Act::CloseWindow(h) => {
@@ -455,19 +455,16 @@ impl App {
         match front.filter(|_| !away) {
             Some(i) if w.len() == 1 => {
                 self.close(false);
-                self.poke(id, Poke::Dip);
-                wins::minimize(w[i]);
+                self.minimize_window(w[i], Some(id));
             }
             Some(_) => {
                 self.close(false);
-                self.poke(id, Poke::Hop(STEP));
                 // The one at the very back comes next, so clicking again goes through all of them.
-                wins::activate(*w.last().unwrap());
+                self.restore_window(*w.last().unwrap(), Some(id));
             }
             None => {
                 self.close(false);
-                self.poke(id, Poke::Hop(STEP));
-                wins::activate(first);
+                self.restore_window(first, Some(id));
             }
         }
     }
@@ -479,8 +476,7 @@ impl App {
             return self.launch(id.to_string(), false);
         };
         self.close(false);
-        self.poke(id, Poke::Hop(STEP));
-        wins::activate(w);
+        self.restore_window(w, Some(id));
     }
     fn launch(&mut self, id: String, admin: bool) {
         self.expect();
